@@ -1,0 +1,25 @@
+{
+    "name": "com.ros2unity.sensors",
+    "version": "1.0.0",
+    "displayName": "ROS2 Unity Sensors",
+    "description": "Deterministic, high-performance ROS 2 sensors for Unity, powered by ros2-for-unity.",
+    "unity": "2022.3",
+    "dependencies": {
+        "com.unity.burst": "1.8.11",
+        "com.unity.mathematics": "1.3.2",
+        "com.unity.collections": "2.1.4"
+    },
+    "keywords": [
+        "ros2",
+        "robotics",
+        "sensors",
+        "simulation"
+    ],
+    "samples": [
+        {
+            "displayName": "Sensor Demo",
+            "description": "Sample prefabs and scenes demonstrating ROS 2 sensors.",
+            "path": "Samples~"
+        }
+    ]
+}
