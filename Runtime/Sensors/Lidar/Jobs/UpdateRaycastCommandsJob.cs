@@ -7,9 +7,9 @@ using UnityEngine;
 namespace Ros2UnitySensors.Sensors.Lidar.Jobs
 {
     /// <summary>
-    /// Burst job to transform local beam directions into global RaycastCommands.
+    /// Transform the local beam directions into global RaycastCommands.
     /// </summary>
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, FloatPrecision = FloatPrecision.Low)]
     public struct UpdateRaycastCommandsJob : IJobParallelFor
     {
         [ReadOnly] public float3 origin;

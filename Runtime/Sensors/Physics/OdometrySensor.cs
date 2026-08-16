@@ -1,24 +1,26 @@
 using UnityEngine;
-using nav_msgs.msg;
+using RosMessageTypes.Nav;
+using RosMessageTypes.Geometry;
+using RosMessageTypes.Std;
 using Ros2UnitySensors.Core;
 using Ros2UnitySensors.Utils;
 
 namespace Ros2UnitySensors.Sensors.Physics
 {
     /// <summary>
-    /// Publishes ground-truth Odometry of a Rigidbody.
-    /// Invaluable for debugging navigation and control stacks.
+    /// Publish the ground-truth odometry of a Rigidbody.
+    /// Use this for debugging navigation and control stacks.
     /// </summary>
-    public class OdometrySensor : Ros2SensorBase<Odometry>
+    public class OdometrySensor : Ros2SensorBase<OdometryMsg>
     {
         [Header("Odometry Configuration")]
-        [SerializeField, Tooltip("The Rigidbody to measure. If null, looks for Rigidbody on this object or parents.")]
+        [SerializeField, Tooltip("Set the Rigidbody. The script looks on this object or parents if null.")]
         private Rigidbody _targetRigidbody;
         
-        [SerializeField, Tooltip("The frame ID of the global/odom frame")]
+        [SerializeField, Tooltip("Set the frame ID of the global odom frame.")]
         private string _odomFrameId = "odom";
         
-        // Initial state for relative odometry
+        // Store the initial state.
         private Vector3 _initialPosition;
         private Quaternion _initialRotationInverse;
 
@@ -38,40 +40,48 @@ namespace Ros2UnitySensors.Sensors.Physics
 
         protected override void InitSensor()
         {
-            _msg.Header = new std_msgs.msg.Header { Frame_id = _odomFrameId };
-            _msg.Child_frame_id = _frameId;
-
-            // Perfect ground truth odometry, set covariances to 0 or very small
-            _msg.Pose = new geometry_msgs.msg.PoseWithCovariance();
-            _msg.Twist = new geometry_msgs.msg.TwistWithCovariance();
+            // Do not initialize arrays here. The message pool initializes them.
         }
 
         protected override void SampleAndPublish()
         {
             if (_targetRigidbody == null) return;
 
-            // 1. Position and Orientation (Relative to start)
+            // Calculate the relative position and orientation.
             Vector3 relativePos = _initialRotationInverse * (_targetRigidbody.position - _initialPosition);
             Quaternion relativeRot = _initialRotationInverse * _targetRigidbody.rotation;
 
-            _msg.Pose.Pose = new geometry_msgs.msg.Pose
-            {
-                Position = relativePos.ToFluPoint(),
-                Orientation = relativeRot.ToFluRotation()
-            };
+            var msg = _messagePool.GetOrCreateMessage();
+            if (msg.header == null) msg.header = new HeaderMsg();
+            msg.header.frame_id = _odomFrameId;
+            msg.child_frame_id = _frameId;
+            RosTimeHelper.UpdateStamp(msg.header);
+
+            if (msg.pose == null) msg.pose = new PoseWithCovarianceMsg();
+            if (msg.pose.pose == null) msg.pose.pose = new PoseMsg();
+            if (msg.pose.covariance == null || msg.pose.covariance.Length != 36) msg.pose.covariance = new double[36];
+
+            if (msg.twist == null) msg.twist = new TwistWithCovarianceMsg();
+            if (msg.twist.twist == null) msg.twist.twist = new TwistMsg();
+            if (msg.twist.covariance == null || msg.twist.covariance.Length != 36) msg.twist.covariance = new double[36];
+
+            if (msg.pose.pose.position == null) msg.pose.pose.position = new PointMsg();
+            relativePos.ToFluPoint(msg.pose.pose.position);
+            
+            if (msg.pose.pose.orientation == null) msg.pose.pose.orientation = new QuaternionMsg();
+            relativeRot.ToFluRotation(msg.pose.pose.orientation);
 
             Vector3 pointVelocity = _targetRigidbody.GetPointVelocity(transform.position);
             Vector3 localLinearVel = transform.InverseTransformDirection(pointVelocity);
             Vector3 localAngularVel = transform.InverseTransformDirection(_targetRigidbody.angularVelocity);
 
-            _msg.Twist.Twist = new geometry_msgs.msg.Twist
-            {
-                Linear = localLinearVel.ToFluPosition(), // same transform as position
-                Angular = localAngularVel.ToFluAngularVelocity()
-            };
+            if (msg.twist.twist.linear == null) msg.twist.twist.linear = new Vector3Msg();
+            localLinearVel.ToFluPosition(msg.twist.twist.linear); // Apply the position transform to the linear velocity.
+            
+            if (msg.twist.twist.angular == null) msg.twist.twist.angular = new Vector3Msg();
+            localAngularVel.ToFluAngularVelocity(msg.twist.twist.angular);
 
-            RosTimeHelper.UpdateStamp(_msg.Header.Stamp);
-            _publisher.Publish(_msg);
+            _rosTopic.Publish(msg);
         }
     }
 }

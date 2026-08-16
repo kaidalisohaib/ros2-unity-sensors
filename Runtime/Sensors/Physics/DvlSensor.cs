@@ -1,26 +1,31 @@
 using UnityEngine;
-using geometry_msgs.msg;
+using RosMessageTypes.Geometry;
+using RosMessageTypes.Std;
 using Ros2UnitySensors.Core;
 using Ros2UnitySensors.Utils;
 
 namespace Ros2UnitySensors.Sensors.Physics
 {
     /// <summary>
-    /// Doppler Velocity Log (DVL) Sensor.
-    /// Simulates acoustic bottom/water track velocity measurements.
-    /// Features Zero-Order Hold (ZOH) throttling to simulate acoustic ping rates,
-    /// publishing geometry_msgs/TwistWithCovarianceStamped.
+    /// Simulate a Doppler Velocity Log (DVL) sensor.
+    /// Read acoustic bottom track velocity measurements.
+    /// Use Zero-Order Hold (ZOH) throttling for acoustic ping rates.
+    /// Publish the geometry_msgs/TwistWithCovarianceStamped message.
     /// </summary>
-    public class DvlSensor : Ros2SensorBase<TwistWithCovarianceStamped>
+    public class DvlSensor : Ros2SensorBase<TwistWithCovarianceStampedMsg>
     {
         [Header("DVL Configuration")]
-        [SerializeField, Tooltip("The Rigidbody to measure.")]
+        [SerializeField, Tooltip("Set the Rigidbody.")]
         private Rigidbody _targetRigidbody;
 
         [Header("Noise Settings")]
         [SerializeField] private bool _enableNoise = true;
-        [SerializeField, Tooltip("Velocity noise std dev (m/s)")]
+        [SerializeField, Tooltip("Set the velocity noise standard deviation in meters per second.")]
         [Range(0f, 0.2f)] private float _velocityNoise = 0.02f;
+
+        [Header("Delay Settings")]
+        [SerializeField, Tooltip("Set the simulated delay in seconds. Use -1 to inherit from the SensorDelayBuffer.")]
+        private float _simulatedDelay = -1f;
 
         private SensorDelayBuffer _delayBuffer;
         private UnityEngine.Vector3 _localSensorOffset;
@@ -42,24 +47,17 @@ namespace Ros2UnitySensors.Sensors.Physics
 
         protected override void InitSensor()
         {
-            _msg.Header = new std_msgs.msg.Header { Frame_id = _frameId };
-            _msg.Twist = new TwistWithCovariance();
-            
-            // Set covariance matrix (36 elements)
-            double var = Mathf.Pow(_velocityNoise, 2);
-            _msg.Twist.Covariance[0] = var;  // xx
-            _msg.Twist.Covariance[7] = var;  // yy
-            _msg.Twist.Covariance[14] = var; // zz
+            // Do not initialize arrays here. The message pool initializes them.
         }
 
         protected override void SampleAndPublish()
         {
             if (_targetRigidbody == null || _delayBuffer == null) return;
 
-            // Get velocity with natural throttling handled by the sensor publish rate
-            UnityEngine.Vector3 worldVelocity = _delayBuffer.GetDelayedVelocityAtLocalOffset(_localSensorOffset, -1f);
+            // Read the throttled velocity from the delay buffer.
+            UnityEngine.Vector3 worldVelocity = _delayBuffer.GetDelayedVelocityAtLocalOffset(_localSensorOffset, _simulatedDelay);
             
-            // Convert to sensor local frame
+            // Convert the velocity to the sensor local frame.
             UnityEngine.Vector3 localVelocity = transform.InverseTransformDirection(worldVelocity);
 
             if (_enableNoise)
@@ -67,14 +65,34 @@ namespace Ros2UnitySensors.Sensors.Physics
                 localVelocity += Stochastic.GenerateWhiteNoiseVector(_velocityNoise);
             }
 
-            _msg.Twist.Twist = new Twist
-            {
-                Linear = localVelocity.ToFluPosition(), // (X=Fwd, Y=Left, Z=Up)
-                Angular = new geometry_msgs.msg.Vector3() // DVL only measures linear translation
-            };
+            var msg = _messagePool.GetOrCreateMessage();
+            if (msg.header == null) msg.header = new HeaderMsg();
+            msg.header.frame_id = _frameId;
+            RosTimeHelper.UpdateStamp(msg.header);
 
-            RosTimeHelper.UpdateStamp(_msg.Header.Stamp);
-            _publisher.Publish(_msg);
+            if (msg.twist == null) msg.twist = new TwistWithCovarianceMsg();
+            if (msg.twist.twist == null) msg.twist.twist = new TwistMsg();
+            
+            if (msg.twist.covariance == null || msg.twist.covariance.Length != 36) 
+            {
+                msg.twist.covariance = new double[36];
+            }
+
+            // Set the covariance matrix.
+            double var = Mathf.Pow(_velocityNoise, 2);
+            msg.twist.covariance[0] = var;  // xx
+            msg.twist.covariance[7] = var;  // yy
+            msg.twist.covariance[14] = var; // zz
+
+            if (msg.twist.twist.linear == null) msg.twist.twist.linear = new Vector3Msg();
+            localVelocity.ToFluPosition(msg.twist.twist.linear); // Convert to the ROS frame.
+            
+            if (msg.twist.twist.angular == null) msg.twist.twist.angular = new Vector3Msg();
+            msg.twist.twist.angular.x = 0;
+            msg.twist.twist.angular.y = 0;
+            msg.twist.twist.angular.z = 0; // Set angular velocity to zero. The DVL only measures linear translation.
+
+            _rosTopic.Publish(msg);
         }
     }
 }

@@ -1,7 +1,8 @@
-using ROS2;
 using UnityEngine;
-using tf2_msgs.msg;
-using geometry_msgs.msg;
+using Unity.Robotics.ROSTCPConnector;
+using RosMessageTypes.Tf2;
+using RosMessageTypes.Geometry;
+using RosMessageTypes.Std;
 using Ros2UnitySensors.Utils;
 
 namespace Ros2UnitySensors.Core
@@ -9,37 +10,37 @@ namespace Ros2UnitySensors.Core
     [System.Serializable]
     public class TfMapping
     {
+        [Tooltip("The parent frame ID. Leave empty to inherit the Base Frame ID.")]
+        public string parentFrameId;
         public UnityEngine.Transform sensorTransform;
         public string childFrameId;
     }
 
     /// <summary>
-    /// Publishes tf2_msgs/TFMessage for sensors attached to a robot.
-    /// Can be disabled if a robot description package is providing TF externally.
+    /// Publish tf2_msgs/TFMessage for the sensors.
+    /// Disable this script if an external package provides the TF.
     /// </summary>
     [DefaultExecutionOrder(15)]
     public class TfBroadcaster : MonoBehaviour
     {
         [Header("TF Configuration")]
-        [SerializeField, Tooltip("Disable this if your robot_state_publisher handles TF")]
+        [SerializeField, Tooltip("Disable this if the robot_state_publisher provides the TF.")]
         private bool _publishTf = true;
         
-        [SerializeField, Tooltip("The base frame ID (parent)")]
+        [SerializeField, Tooltip("Set the parent frame ID.")]
         private string _baseFrameId = "base_link";
         
-        [SerializeField, Tooltip("Rate in Hz to publish dynamic transforms")]
+        [SerializeField, Tooltip("Set the publish rate in Hz.")]
         private float _publishRate = 50f;
 
         [Header("Sensor Transforms")]
         [SerializeField]
         private TfMapping[] _transforms;
 
-        private ROS2.INode _ros2Node;
-        private IPublisher<TFMessage> _tfPublisher;
-        private TFMessage _tfMsg;
+        private RosTopicState _tfTopic;
+        private MessagePool<TFMessageMsg> _tfPool;
         private float _timeAccumulator;
         private float _publishInterval;
-        private bool _isInitialized = false;
 
         private void Awake()
         {
@@ -50,111 +51,72 @@ namespace Ros2UnitySensors.Core
         {
             if (!_publishTf) return;
 
-            // Find the global ROS2Node using reflection to avoid hard dependency on Assembly-CSharp
-            var ros2UnityType = System.Type.GetType("ROS2.ROS2UnityComponent, Assembly-CSharp");
-            if (ros2UnityType != null)
-            {
-                var ros2Unity = FindAnyObjectByType(ros2UnityType);
-                if (ros2Unity != null)
-                {
-                    var okMethod = ros2UnityType.GetMethod("Ok");
-                    okMethod?.Invoke(ros2Unity, null); // Force DLL Load
-
-                    var createNodeMethod = ros2UnityType.GetMethod("CreateNode", new System.Type[] { typeof(string) });
-                    if (createNodeMethod != null)
-                    {
-                        object ros2NodeWrapper = createNodeMethod.Invoke(ros2Unity, new object[] { "tf_broadcaster_node_" + System.Guid.NewGuid().ToString("N").Substring(0, 8) });
-                        if (ros2NodeWrapper != null)
-                        {
-                            var nodeField = ros2NodeWrapper.GetType().GetField("node", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                            if (nodeField != null)
-                            {
-                                _ros2Node = (ROS2.INode)nodeField.GetValue(ros2NodeWrapper);
-                            }
-                        }
-                    }
-                }
-            }
-            
-            if (_ros2Node == null)
-            {
-                Debug.LogError("[TfBroadcaster] ROS2UnityComponent or ROS2Node not found. /tf will not be published.");
-                _publishTf = false;
-                return;
-            }
-
-            // Safe to instantiate ROS messages now
-            _tfMsg = new TFMessage();
-            if (_transforms != null && _transforms.Length > 0)
-            {
-                _tfMsg.Transforms = new TransformStamped[_transforms.Length];
-                for (int i = 0; i < _transforms.Length; i++)
-                {
-                    _tfMsg.Transforms[i] = new TransformStamped();
-                    _tfMsg.Transforms[i].Header = new std_msgs.msg.Header();
-                    _tfMsg.Transforms[i].Header.Frame_id = _baseFrameId;
-                    _tfMsg.Transforms[i].Child_frame_id = _transforms[i].childFrameId;
-                    _tfMsg.Transforms[i].Transform = new geometry_msgs.msg.Transform();
-                }
-            }
+            _tfTopic = ROSConnection.GetOrCreateInstance().RegisterPublisher<TFMessageMsg>("/tf");
+            _tfPool = new MessagePool<TFMessageMsg>(5);
+            _tfTopic.SetMessagePool(_tfPool);
         }
 
         private void FixedUpdate()
         {
-            if (!_publishTf || _transforms == null || _transforms.Length == 0 || _ros2Node == null) return;
-
-            if (!_isInitialized)
-            {
-                _tfPublisher = _ros2Node.CreatePublisher<TFMessage>("tf", QosPresets.GetTfStaticQos());
-                _isInitialized = true;
-            }
+            if (!_publishTf || _tfTopic == null || _transforms == null || _transforms.Length == 0) return;
 
             _timeAccumulator += Time.fixedDeltaTime;
             if (_timeAccumulator >= _publishInterval)
             {
                 PublishTf();
-                _timeAccumulator = 0; // Simple reset for TF
+                _timeAccumulator = 0f;
             }
         }
 
         private void PublishTf()
         {
-            var stamp = RosTimeHelper.CreateStamp();
-            RosTimeHelper.UpdateStamp(stamp);
+            var msg = _tfPool.GetOrCreateMessage();
+            if (msg.transforms == null || msg.transforms.Length != _transforms.Length)
+            {
+                msg.transforms = new TransformStampedMsg[_transforms.Length];
+                for (int i = 0; i < _transforms.Length; i++)
+                {
+                    msg.transforms[i] = new TransformStampedMsg
+                    {
+                        header = new HeaderMsg(),
+                        transform = new TransformMsg
+                        {
+                            translation = new Vector3Msg(),
+                            rotation = new QuaternionMsg()
+                        }
+                    };
+                }
+            }
 
             for (int i = 0; i < _transforms.Length; i++)
             {
-                var tfMapping = _transforms[i];
-                if (tfMapping.sensorTransform == null) continue;
+                var mapping = _transforms[i];
+                if (mapping.sensorTransform == null) continue;
 
-                var tStamped = _tfMsg.Transforms[i];
-                tStamped.Header.Stamp = stamp;
+                var transformMsg = msg.transforms[i];
+                
+                // Set the correct frame IDs.
+                transformMsg.header.frame_id = string.IsNullOrEmpty(mapping.parentFrameId) ? _baseFrameId : mapping.parentFrameId;
+                transformMsg.child_frame_id = mapping.childFrameId;
 
-                // We need the local position/rotation relative to this GameObject (base_link)
-                // We calculate this by inversing the base transform against the sensor world transform
-                UnityEngine.Vector3 localPos = transform.InverseTransformPoint(tfMapping.sensorTransform.position);
-                UnityEngine.Quaternion localRot = UnityEngine.Quaternion.Inverse(transform.rotation) * tfMapping.sensorTransform.rotation;
+                // Update the timestamp.
+                RosTimeHelper.UpdateStamp(transformMsg.header);
 
-                // Convert to ROS FLU
-                tStamped.Transform.Translation = new geometry_msgs.msg.Vector3
-                {
-                    X = localPos.z,
-                    Y = -localPos.x,
-                    Z = localPos.y
-                };
+                // Convert the local position to the ROS FLU frame.
+                Vector3 localPos = mapping.sensorTransform.localPosition;
+                transformMsg.transform.translation.x = localPos.z;
+                transformMsg.transform.translation.y = -localPos.x;
+                transformMsg.transform.translation.z = localPos.y;
 
-                tStamped.Transform.Rotation = localRot.ToFluRotation();
+                // Convert the local rotation to the ROS FLU frame.
+                Quaternion localRot = mapping.sensorTransform.localRotation;
+                transformMsg.transform.rotation.x = -localRot.z;
+                transformMsg.transform.rotation.y = localRot.x;
+                transformMsg.transform.rotation.z = -localRot.y;
+                transformMsg.transform.rotation.w = localRot.w;
             }
 
-            _tfPublisher.Publish(_tfMsg);
-        }
-
-        private void OnDestroy()
-        {
-            if (_ros2Node != null && _tfPublisher != null)
-            {
-                _ros2Node.RemovePublisher((IPublisherBase)_tfPublisher);
-            }
+            _tfTopic.Publish(msg);
         }
     }
 }

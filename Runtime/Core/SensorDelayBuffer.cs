@@ -4,19 +4,27 @@ using UnityEngine;
 namespace Ros2UnitySensors.Core
 {
     /// <summary>
-    /// Implements a time-stamped Ring Buffer / Queue that records a Rigidbody's state.
-    /// Simulates sensor latency and implements Zero-Order Hold acoustic throttling for DVL.
+    /// Store the Rigidbody state history in a ring buffer.
+    /// This buffer simulates sensor latency.
+    /// 
+    /// Architecture Note:
+    /// This centralized buffer prevents memory overflow.
+    /// Child sensors query this buffer instead of storing their own history.
+    /// The child sensors transform the historical world state into their local frames.
     /// </summary>
     [DefaultExecutionOrder(-75)]
     public class SensorDelayBuffer : MonoBehaviour
     {
         [Header("Latency Buffer Settings")]
-        [Tooltip("Sensor latency delay in seconds (e.g., 0.15 for 150ms delay)")]
+        [Tooltip("Set the sensor delay in seconds.")]
         public float delayTime = 0.15f;
 
-        private Rigidbody _rb;
-        private List<RigidbodyStateSample> _buffer = new List<RigidbodyStateSample>();
+        private const int BUFFER_SIZE = 128; // ~2.5 seconds at 50Hz
+        private RigidbodyStateSample[] _ringBuffer = new RigidbodyStateSample[BUFFER_SIZE];
+        private int _headIndex = 0;
+        private int _count = 0;
 
+        private Rigidbody _rb;
         private Vector3 _lastVelocity;
 
         private void Awake()
@@ -37,7 +45,8 @@ namespace Ros2UnitySensors.Core
 
         public void ResetState()
         {
-            _buffer.Clear();
+            _count = 0;
+            _headIndex = 0;
 
             if (_rb != null)
             {
@@ -50,7 +59,6 @@ namespace Ros2UnitySensors.Core
         {
             if (_rb == null) return;
             RecordSample(Time.time);
-            PruneBuffer(Time.time);
         }
 
         private void RecordSample(float currentTime)
@@ -69,22 +77,16 @@ namespace Ros2UnitySensors.Core
                 linearAcceleration = accel
             };
 
-            _buffer.Add(sample);
-        }
-
-        private void PruneBuffer(float currentTime)
-        {
-            while (_buffer.Count > 1 && (currentTime - _buffer[0].timestamp) > 2.0f)
-            {
-                _buffer.RemoveAt(0);
-            }
+            _headIndex = (_headIndex + 1) % BUFFER_SIZE;
+            _ringBuffer[_headIndex] = sample;
+            if (_count < BUFFER_SIZE) _count++;
         }
 
         public RigidbodyStateSample GetDelayedState(float delaySeconds = -1f)
         {
             if (delaySeconds < 0f) delaySeconds = delayTime;
 
-            if (_buffer.Count == 0)
+            if (_count == 0)
             {
                 if (_rb != null)
                 {
@@ -101,22 +103,11 @@ namespace Ros2UnitySensors.Core
                 return new RigidbodyStateSample { rotation = Quaternion.identity };
             }
 
-            float targetTime = Time.time - delaySeconds;
-            int bestIndex = 0;
-            float minDiff = Mathf.Abs(_buffer[0].timestamp - targetTime);
-
-            for (int i = 1; i < _buffer.Count; i++)
-            {
-                float diff = Mathf.Abs(_buffer[i].timestamp - targetTime);
-                if (diff < minDiff)
-                {
-                    minDiff = diff;
-                    bestIndex = i;
-                }
-                else break;
-            }
-
-            return _buffer[bestIndex];
+            // Calculate the target index directly. This prevents search loops.
+            int framesAgo = Mathf.Clamp(Mathf.RoundToInt(delaySeconds / Time.fixedDeltaTime), 0, _count - 1);
+            int targetIndex = (_headIndex - framesAgo + BUFFER_SIZE) % BUFFER_SIZE;
+            
+            return _ringBuffer[targetIndex];
         }
 
         public Vector3 GetDelayedVelocityAtLocalOffset(Vector3 localSensorOffset, float delaySeconds = -1f)
