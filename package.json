@@ -2,7 +2,7 @@
     "name": "com.ros2unity.sensors",
     "version": "1.0.0",
     "displayName": "ROS2 Unity Sensors",
-    "description": "Deterministic, high-performance ROS 2 sensors for Unity, powered by ros2-for-unity.",
+    "description": "Deterministic, high-performance ROS 2 sensors for Unity, powered by ROS-TCP-Connector.",
     "unity": "2022.3",
     "dependencies": {
         "com.unity.burst": "1.8.11",

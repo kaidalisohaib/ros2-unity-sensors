@@ -1,41 +1,41 @@
-using sensor_msgs.msg;
+using RosMessageTypes.Sensor;
 
 namespace Ros2UnitySensors.Utils
 {
     /// <summary>
-    /// Utility to construct PointCloud2 field descriptors.
+    /// Construct the PointCloud2 field descriptors.
     /// </summary>
     public static class PointCloud2Builder
     {
-        public static PointField[] CreateXYZFields()
+        public static PointFieldMsg[] CreateXYZFields()
         {
-            return new PointField[]
+            return new PointFieldMsg[]
             {
-                new PointField { Name = "x", Offset = 0, Datatype = PointField.FLOAT32, Count = 1 },
-                new PointField { Name = "y", Offset = 4, Datatype = PointField.FLOAT32, Count = 1 },
-                new PointField { Name = "z", Offset = 8, Datatype = PointField.FLOAT32, Count = 1 }
+                new PointFieldMsg { name = "x", offset = 0, datatype = PointFieldMsg.FLOAT32, count = 1 },
+                new PointFieldMsg { name = "y", offset = 4, datatype = PointFieldMsg.FLOAT32, count = 1 },
+                new PointFieldMsg { name = "z", offset = 8, datatype = PointFieldMsg.FLOAT32, count = 1 }
             };
         }
 
-        public static PointField[] CreateXYZIFields()
+        public static PointFieldMsg[] CreateXYZIFields()
         {
-            return new PointField[]
+            return new PointFieldMsg[]
             {
-                new PointField { Name = "x", Offset = 0, Datatype = PointField.FLOAT32, Count = 1 },
-                new PointField { Name = "y", Offset = 4, Datatype = PointField.FLOAT32, Count = 1 },
-                new PointField { Name = "z", Offset = 8, Datatype = PointField.FLOAT32, Count = 1 },
-                new PointField { Name = "intensity", Offset = 12, Datatype = PointField.FLOAT32, Count = 1 }
+                new PointFieldMsg { name = "x", offset = 0, datatype = PointFieldMsg.FLOAT32, count = 1 },
+                new PointFieldMsg { name = "y", offset = 4, datatype = PointFieldMsg.FLOAT32, count = 1 },
+                new PointFieldMsg { name = "z", offset = 8, datatype = PointFieldMsg.FLOAT32, count = 1 },
+                new PointFieldMsg { name = "intensity", offset = 12, datatype = PointFieldMsg.FLOAT32, count = 1 }
             };
         }
 
-        public static PointField[] CreateXYZRGBFields()
+        public static PointFieldMsg[] CreateXYZRGBFields()
         {
-            return new PointField[]
+            return new PointFieldMsg[]
             {
-                new PointField { Name = "x", Offset = 0, Datatype = PointField.FLOAT32, Count = 1 },
-                new PointField { Name = "y", Offset = 4, Datatype = PointField.FLOAT32, Count = 1 },
-                new PointField { Name = "z", Offset = 8, Datatype = PointField.FLOAT32, Count = 1 },
-                new PointField { Name = "rgb", Offset = 12, Datatype = PointField.FLOAT32, Count = 1 } // Actually packed as a float
+                new PointFieldMsg { name = "x", offset = 0, datatype = PointFieldMsg.FLOAT32, count = 1 },
+                new PointFieldMsg { name = "y", offset = 4, datatype = PointFieldMsg.FLOAT32, count = 1 },
+                new PointFieldMsg { name = "z", offset = 8, datatype = PointFieldMsg.FLOAT32, count = 1 },
+                new PointFieldMsg { name = "rgb", offset = 12, datatype = PointFieldMsg.FLOAT32, count = 1 } // Pack the color as a float.
             };
         }
     }

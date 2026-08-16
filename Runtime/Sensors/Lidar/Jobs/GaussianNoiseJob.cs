@@ -7,9 +7,10 @@ using Random = Unity.Mathematics.Random;
 namespace Ros2UnitySensors.Sensors.Lidar.Jobs
 {
     /// <summary>
-    /// Burst job to generate distance noise using the Box-Muller transform.
+    /// Generate the distance noise.
+    /// Use the Box-Muller transform.
     /// </summary>
-    [BurstCompile]
+    [BurstCompile(OptimizeFor = OptimizeFor.Performance, FloatMode = FloatMode.Fast, FloatPrecision = FloatPrecision.Low)]
     public struct GaussianNoiseJob : IJobParallelFor
     {
         [ReadOnly] public float sigma;
@@ -20,7 +21,7 @@ namespace Ros2UnitySensors.Sensors.Lidar.Jobs
         {
             float u1 = random.NextFloat();
             float u2 = random.NextFloat();
-            // Prevent log(0)
+            // Prevent a logarithm of zero.
             u1 = math.max(u1, 0.0001f);
             
             float normrand = math.sqrt(-2.0f * math.log(u1)) * math.cos(2.0f * math.PI * u2);

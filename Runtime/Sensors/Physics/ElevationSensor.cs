@@ -1,5 +1,6 @@
 using UnityEngine;
-using sensor_msgs.msg;
+using RosMessageTypes.Sensor;
+using RosMessageTypes.Std;
 using Ros2UnitySensors.Core;
 using Ros2UnitySensors.Utils;
 
@@ -7,29 +8,29 @@ namespace Ros2UnitySensors.Sensors.Physics
 {
     public enum ElevationDirection
     {
-        Downward, // Altitude (e.g. Altimeter)
-        Upward    // Depth (e.g. Underwater pressure sensor)
+        Downward, // Measure altitude.
+        Upward    // Measure depth.
     }
 
     public enum ElevationMeasurementType
     {
-        AbsolutePlane, // Uses Y position difference from a reference plane (e.g. sea level)
-        Raycast        // Physically raycasts against colliders (e.g. acoustic altimeter)
+        AbsolutePlane, // Measure the Y position difference from a reference plane.
+        Raycast        // Cast a ray against the colliders.
     }
 
     /// <summary>
-    /// Elevation Sensor.
-    /// Can act as an Altimeter (downward raycast/plane diff) or a Depth Sensor (upward plane diff).
-    /// Publishes sensor_msgs/Range.
+    /// Simulate an elevation sensor.
+    /// This sensor acts as an altimeter or a depth sensor.
+    /// Publish the sensor_msgs/Range message.
     /// </summary>
-    public class ElevationSensor : Ros2SensorBase<Range>
+    public class ElevationSensor : Ros2SensorBase<RangeMsg>
     {
         [Header("Elevation Settings")]
         [SerializeField] private ElevationDirection _direction = ElevationDirection.Downward;
         [SerializeField] private ElevationMeasurementType _measurementType = ElevationMeasurementType.AbsolutePlane;
         
         [Header("Absolute Plane Settings")]
-        [SerializeField, Tooltip("Y-level of the reference plane (e.g. 0 for sea level)")]
+        [SerializeField, Tooltip("Set the Y position of the reference plane.")]
         private float _referenceY = 0f;
 
         [Header("Raycast Settings")]
@@ -43,12 +44,7 @@ namespace Ros2UnitySensors.Sensors.Physics
 
         protected override void InitSensor()
         {
-            _msg.Header = new std_msgs.msg.Header { Frame_id = _frameId };
-            
-            _msg.Radiation_type = Range.ULTRASOUND; // Common for DVL altimeters or depth sensors
-            _msg.Field_of_view = _fieldOfView * Mathf.Deg2Rad;
-            _msg.Min_range = _minRange;
-            _msg.Max_range = _maxRange;
+            // Do not initialize arrays here. The message pool initializes them.
         }
 
         protected override void SampleAndPublish()
@@ -59,22 +55,22 @@ namespace Ros2UnitySensors.Sensors.Physics
             {
                 if (_direction == ElevationDirection.Downward)
                 {
-                    // Altitude = sensor Y - reference Y
+                    // Calculate the altitude. Subtract the reference Y from the sensor Y.
                     measuredDistance = transform.position.y - _referenceY;
                 }
                 else
                 {
-                    // Depth = reference Y - sensor Y
+                    // Calculate the depth. Subtract the sensor Y from the reference Y.
                     measuredDistance = _referenceY - transform.position.y;
                 }
                 
-                // Clamp based on physical impossibility
+                // Clamp the negative distances.
                 if (measuredDistance < 0) measuredDistance = 0;
             }
-            else // Raycast
+            else // Raycast.
             {
                 Vector3 castDirection = _direction == ElevationDirection.Downward ? Vector3.down : Vector3.up;
-                castDirection = transform.rotation * castDirection; // apply sensor rotation
+                castDirection = transform.rotation * castDirection; // Apply the sensor rotation.
 
                 if (UnityEngine.Physics.Raycast(transform.position, castDirection, out RaycastHit hit, _maxRange, _layerMask))
                 {
@@ -82,21 +78,28 @@ namespace Ros2UnitySensors.Sensors.Physics
                 }
                 else
                 {
-                    measuredDistance = _maxRange; // Out of range
+                    measuredDistance = _maxRange; // Set to the maximum range.
                 }
             }
 
-            // Apply noise
+            // Add the Gaussian noise.
             if (measuredDistance > 0 && measuredDistance < _maxRange)
             {
                 measuredDistance += Stochastic.GenerateGaussian() * _noiseStdDev;
             }
 
-            // Apply min/max limits
-            _msg.Range_ = Mathf.Clamp(measuredDistance, _minRange, _maxRange);
+            var msg = _messagePool.GetOrCreateMessage();
+            if (msg.header == null) msg.header = new HeaderMsg();
+            msg.header.frame_id = _frameId;
+            RosTimeHelper.UpdateStamp(msg.header);
 
-            RosTimeHelper.UpdateStamp(_msg.Header.Stamp);
-            _publisher.Publish(_msg);
+            msg.radiation_type = RangeMsg.ULTRASOUND;
+            msg.field_of_view = _fieldOfView * Mathf.Deg2Rad;
+            msg.min_range = _minRange;
+            msg.max_range = _maxRange;
+            msg.range = Mathf.Clamp(measuredDistance, _minRange, _maxRange);
+
+            _rosTopic.Publish(msg);
         }
     }
 }

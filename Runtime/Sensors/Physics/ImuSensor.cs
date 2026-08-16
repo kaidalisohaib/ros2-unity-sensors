@@ -1,19 +1,21 @@
 using UnityEngine;
-using sensor_msgs.msg;
+using RosMessageTypes.Sensor;
+using RosMessageTypes.Std;
 using Ros2UnitySensors.Core;
 using Ros2UnitySensors.Utils;
 
 namespace Ros2UnitySensors.Sensors.Physics
 {
     /// <summary>
-    /// Inertial Measurement Unit (IMU) publisher.
-    /// Publishes sensor_msgs/Imu containing acceleration, angular velocity, and orientation.
-    /// Incorporates Gauss-Markov bias models for realistic drift.
+    /// Simulate a 6-DOF Inertial Measurement Unit (IMU).
+    /// Read angular velocity and linear acceleration from the Rigidbody.
+    /// Publish the sensor_msgs/Imu message.
+    /// Apply Gauss-Markov bias models.
     /// </summary>
-    public class ImuSensor : Ros2SensorBase<Imu>
+    public class ImuSensor : Ros2SensorBase<ImuMsg>
     {
         [Header("Physical Setup")]
-        [SerializeField, Tooltip("The Rigidbody to measure. If null, looks for Rigidbody on this object or parents.")]
+        [SerializeField, Tooltip("Set the Rigidbody. The script looks on this object or parents if null.")]
         private Rigidbody _targetRigidbody;
 
         [Header("Noise Settings")]
@@ -36,15 +38,22 @@ namespace Ros2UnitySensors.Sensors.Physics
         [SerializeField, Range(0.0f, 2f)] private float _orientNoisePitch = 0.1f;
         [SerializeField, Range(0.0f, 10f)] private float _orientNoiseYaw = 1.0f;
 
-        // Internal State
+        [Header("Delay Settings")]
+        [SerializeField, Tooltip("Set the simulated delay in seconds. Use -1 to inherit from the SensorDelayBuffer.")]
+        private float _simulatedDelay = -1f;
+
+        // Define internal state variables.
         private GaussMarkovVector _gyroBias;
         private GaussMarkovVector _accelBias;
         private Vector3 _lastPointVelocity;
+        private Vector3 _lastAngularVelocity;
         private Quaternion _initialRotationInverse;
         
-        // Sensor delay support
+        // Define sensor delay variables.
         private SensorDelayBuffer _delayBuffer;
         private Vector3 _localSensorOffset;
+        private UnityEngine.Vector3 _currentWorldAccel;
+        private UnityEngine.Vector3 _currentAngularAccel;
 
         protected override void PreInitialize()
         {
@@ -59,6 +68,7 @@ namespace Ros2UnitySensors.Sensors.Physics
                 UnityEngine.Vector3 worldOffset = transform.position - _targetRigidbody.worldCenterOfMass;
                 _localSensorOffset = UnityEngine.Quaternion.Inverse(_targetRigidbody.rotation) * worldOffset;
                 _lastPointVelocity = _targetRigidbody.GetPointVelocity(transform.position);
+                _lastAngularVelocity = _targetRigidbody.angularVelocity;
             }
             
             _initialRotationInverse = UnityEngine.Quaternion.Inverse(transform.rotation);
@@ -70,13 +80,8 @@ namespace Ros2UnitySensors.Sensors.Physics
 
         protected override void InitSensor()
         {
-            _msg.Header = new std_msgs.msg.Header { Frame_id = _frameId };
-            // Covariance matrices are pre-allocated by ros2cs constructor
-
-            SetCovarianceMatrices();
+            // Do not initialize arrays here. The message pool initializes them.
         }
-
-        private UnityEngine.Vector3 _currentWorldAccel;
 
         protected override void FixedUpdate()
         {
@@ -84,14 +89,21 @@ namespace Ros2UnitySensors.Sensors.Physics
             {
                 float dt = UnityEngine.Time.fixedDeltaTime;
                 UnityEngine.Vector3 currentPointVelocity = _delayBuffer != null 
-                    ? _delayBuffer.GetDelayedVelocityAtLocalOffset(_localSensorOffset, -1f) 
+                    ? _delayBuffer.GetDelayedVelocityAtLocalOffset(_localSensorOffset, _simulatedDelay) 
                     : _targetRigidbody.GetPointVelocity(transform.position);
 
                 _currentWorldAccel = (currentPointVelocity - _lastPointVelocity) / dt;
                 _lastPointVelocity = currentPointVelocity;
+
+                UnityEngine.Vector3 currentAngularVel = _delayBuffer != null
+                    ? _delayBuffer.GetDelayedState(_simulatedDelay).angularVelocity
+                    : _targetRigidbody.angularVelocity;
+                
+                _currentAngularAccel = (currentAngularVel - _lastAngularVelocity) / dt;
+                _lastAngularVelocity = currentAngularVel;
             }
 
-            // Bias models must evolve every physics tick, even if not publishing this frame
+            // Update the bias models.
             if (_enableNoise)
             {
                 _gyroBias.Step();
@@ -107,9 +119,9 @@ namespace Ros2UnitySensors.Sensors.Physics
             
             float dt = Time.fixedDeltaTime;
 
-            // 1. Get state
+            // Read the state.
             RigidbodyStateSample state = _delayBuffer != null 
-                ? _delayBuffer.GetDelayedState(-1f) 
+                ? _delayBuffer.GetDelayedState(_simulatedDelay) 
                 : new RigidbodyStateSample 
                 {
                     position = _targetRigidbody.position,
@@ -119,7 +131,7 @@ namespace Ros2UnitySensors.Sensors.Physics
                     linearAcceleration = _currentWorldAccel
                 };
 
-            // 2. Angular Velocity
+            // Read the angular velocity.
             Vector3 sensorAngularVel = transform.InverseTransformDirection(state.angularVelocity);
             if (_enableNoise)
             {
@@ -127,94 +139,90 @@ namespace Ros2UnitySensors.Sensors.Physics
                 sensorAngularVel += _gyroBias.CurrentBias;
             }
 
-            // 3. Linear Acceleration
-            // Note: RigidbodyStateSample.linearAcceleration already correctly computes the derivative 
-            // of the unthrottled velocity against Time.fixedDeltaTime internally.
-            
-            // Proper acceleration includes subtracting gravity
+            // Read the linear acceleration.
             Vector3 properAccelWorld = state.linearAcceleration - UnityEngine.Physics.gravity;
             
-            // Add centrifugal acceleration due to sensor offset from CoM
             if (_localSensorOffset.sqrMagnitude > 0.0001f)
             {
                 Vector3 angularVel = state.angularVelocity;
-                Vector3 angularAccel = Vector3.zero; // Assuming rigid body rotation is mostly constant per frame for simplicity
-                
-                // a_tangential = angularAccel x r
-                // a_centripetal = angularVel x (angularVel x r)
-                Vector3 r = state.rotation * _localSensorOffset;
-                Vector3 centripetal = Vector3.Cross(angularVel, Vector3.Cross(angularVel, r));
-                properAccelWorld += centripetal;
+                Vector3 angularAccel = _currentAngularAccel;
+                Vector3 centripetal = Vector3.Cross(angularVel, Vector3.Cross(angularVel, _targetRigidbody.rotation * _localSensorOffset));
+                Vector3 tangential = Vector3.Cross(angularAccel, _targetRigidbody.rotation * _localSensorOffset);
+                properAccelWorld += centripetal + tangential;
             }
-
-            Vector3 sensorAccel = transform.InverseTransformDirection(properAccelWorld);
-
+            
+            Vector3 sensorLinearAccel = transform.InverseTransformDirection(properAccelWorld);
+            
             if (_enableNoise)
             {
-                sensorAccel += Stochastic.GenerateWhiteNoiseVector(_accelNoise);
-                sensorAccel += _accelBias.CurrentBias;
+                sensorLinearAccel += Stochastic.GenerateWhiteNoiseVector(_accelNoise);
+                sensorLinearAccel += _accelBias.CurrentBias;
             }
 
-            // 4. Orientation
+            // Create the message.
+            var msg = _messagePool.GetOrCreateMessage();
+            if (msg.header == null) msg.header = new HeaderMsg();
+            msg.header.frame_id = _frameId;
+            RosTimeHelper.UpdateStamp(msg.header);
+
+            if (msg.orientation_covariance == null || msg.orientation_covariance.Length != 9) msg.orientation_covariance = new double[9];
+            if (msg.angular_velocity_covariance == null || msg.angular_velocity_covariance.Length != 9) msg.angular_velocity_covariance = new double[9];
+            if (msg.linear_acceleration_covariance == null || msg.linear_acceleration_covariance.Length != 9) msg.linear_acceleration_covariance = new double[9];
+
+            if (msg.angular_velocity == null) msg.angular_velocity = new RosMessageTypes.Geometry.Vector3Msg();
+            sensorAngularVel.ToFluAngularVelocity(msg.angular_velocity);
+            
+            if (msg.linear_acceleration == null) msg.linear_acceleration = new RosMessageTypes.Geometry.Vector3Msg();
+            sensorLinearAccel.ToFluPosition(msg.linear_acceleration);
+
+            if (msg.orientation == null) msg.orientation = new RosMessageTypes.Geometry.QuaternionMsg();
+
             if (_publishOrientation)
             {
-                Quaternion trueOrientation = state.rotation;
+                Quaternion q = _initialRotationInverse * state.rotation;
                 
                 if (_simulateAhrsNoise && _enableNoise)
                 {
-                    float noiseRoll = Stochastic.GenerateGaussian() * _orientNoiseRoll;
-                    float noisePitch = Stochastic.GenerateGaussian() * _orientNoisePitch;
-                    float noiseYaw = Stochastic.GenerateGaussian() * _orientNoiseYaw;
-                    
-                    Quaternion noiseRotation = Quaternion.Euler(noisePitch, noiseYaw, noiseRoll);
-                    trueOrientation *= noiseRotation;
+                    Quaternion noiseDelta = Quaternion.Euler(
+                        Stochastic.GenerateGaussian() * _orientNoisePitch,
+                        Stochastic.GenerateGaussian() * _orientNoiseYaw,
+                        Stochastic.GenerateGaussian() * _orientNoiseRoll
+                    );
+                    q = q * noiseDelta;
                 }
                 
-                // Convert to relative rotation based on start orientation (odom frame)
-                Quaternion relativeOrientation = _initialRotationInverse * trueOrientation;
-                _msg.Orientation = relativeOrientation.ToFluRotation();
+                q.ToFluRotation(msg.orientation);
+
+                double orientVar = _simulateAhrsNoise ? (_orientNoisePitch * _orientNoisePitch) * Mathf.Deg2Rad * Mathf.Deg2Rad : 0.001;
+                for(int i=0; i<9; i++) msg.orientation_covariance[i] = (i%4==0)?orientVar:0;
             }
             else
             {
-                _msg.Orientation = new geometry_msgs.msg.Quaternion { X = 0, Y = 0, Z = 0, W = 1 };
+                msg.orientation.x = 0;
+                msg.orientation.y = 0;
+                msg.orientation.z = 0;
+                msg.orientation.w = 0;
+                msg.orientation_covariance[0] = -1.0;
             }
 
-            // 5. Populate and Publish
-            _msg.Angular_velocity = sensorAngularVel.ToFluAngularVelocity();
-            _msg.Linear_acceleration = sensorAccel.ToFluPosition(); // Linear is the same transform as position
-
-            RosTimeHelper.UpdateStamp(_msg.Header.Stamp, state.timestamp);
-            _publisher.Publish(_msg);
-        }
-
-        private void SetCovarianceMatrices()
-        {
-            if (_publishOrientation)
-            {
-                double rVar = Mathf.Pow(_orientNoiseRoll * Mathf.Deg2Rad, 2);
-                double pVar = Mathf.Pow(_orientNoisePitch * Mathf.Deg2Rad, 2);
-                double yVar = Mathf.Pow(_orientNoiseYaw * Mathf.Deg2Rad, 2);
-                
-                _msg.Orientation_covariance[0] = rVar;
-                _msg.Orientation_covariance[4] = pVar;
-                _msg.Orientation_covariance[8] = yVar;
-            }
-            else
-            {
-                _msg.Orientation_covariance[0] = -1.0;
-            }
-
-            double gyroVar = _gyroNoise * _gyroNoise;
-            double accelVar = _accelNoise * _accelNoise;
+            double gyroVar = _enableNoise ? _gyroNoise * _gyroNoise : 0.001;
+            double accelVar = _enableNoise ? _accelNoise * _accelNoise : 0.001;
             
-            for (int i = 0; i < 9; i++)
+            for(int i=0; i<9; i++)
             {
-                if (i % 4 == 0)
+                if(i%4==0)
                 {
-                    _msg.Angular_velocity_covariance[i] = gyroVar;
-                    _msg.Linear_acceleration_covariance[i] = accelVar;
+                    msg.angular_velocity_covariance[i] = gyroVar;
+                    msg.linear_acceleration_covariance[i] = accelVar;
+                }
+                else
+                {
+                    msg.angular_velocity_covariance[i] = 0;
+                    msg.linear_acceleration_covariance[i] = 0;
                 }
             }
+
+            _rosTopic.Publish(msg);
         }
     }
 }

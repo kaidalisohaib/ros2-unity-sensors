@@ -1,5 +1,6 @@
 using UnityEngine;
-using sensor_msgs.msg;
+using RosMessageTypes.Sensor;
+using RosMessageTypes.Std;
 using Ros2UnitySensors.Core;
 using Ros2UnitySensors.Utils;
 using Ros2UnitySensors.DataTypes;
@@ -7,17 +8,18 @@ using Ros2UnitySensors.DataTypes;
 namespace Ros2UnitySensors.Sensors.Physics
 {
     /// <summary>
-    /// GNSS / GPS Sensor Publisher.
-    /// Publishes sensor_msgs/NavSatFix by converting Unity world coordinates into WGS84 Geodetic coordinates using UTM.
+    /// Simulate a GNSS sensor.
+    /// Convert Unity world coordinates into WGS84 Geodetic coordinates.
+    /// Publish the sensor_msgs/NavSatFix message.
     /// </summary>
-    public class GnssSensor : Ros2SensorBase<NavSatFix>
+    public class GnssSensor : Ros2SensorBase<NavSatFixMsg>
     {
         [Header("GNSS Configuration")]
-        [SerializeField, Tooltip("The geographic coordinate of the Unity Scene Origin (0,0,0)")]
-        private GeoCoordinate _sceneOrigin = new GeoCoordinate(42.6683, -83.1931, 285.0); // E.g., Oakland University (IGVC)
+        [SerializeField, Tooltip("Set the geographic coordinate of the Unity scene origin.")]
+        private GeoCoordinate _sceneOrigin = new GeoCoordinate(42.6683, -83.1931, 285.0); // Set to Oakland University by default.
 
         [Header("Noise Settings")]
-        [SerializeField, Tooltip("Circular Error Probable (CEP) in meters")]
+        [SerializeField, Tooltip("Set the Circular Error Probable in meters.")]
         [Range(0f, 5f)]
         private float _positionNoiseCEP = 1.5f;
 
@@ -30,40 +32,48 @@ namespace Ros2UnitySensors.Sensors.Physics
 
         protected override void InitSensor()
         {
-            _msg.Header = new std_msgs.msg.Header { Frame_id = _frameId };
-            _msg.Status = new NavSatStatus 
-            { 
-                Status = NavSatStatus.STATUS_FIX, 
-                Service = NavSatStatus.SERVICE_GPS 
-            };
-            
-            // Set covariance based on CEP (approximate variance)
-            double variance = Mathf.Pow(_positionNoiseCEP, 2);
-            _msg.Position_covariance[0] = variance;
-            _msg.Position_covariance[4] = variance;
-            _msg.Position_covariance[8] = variance;
-            _msg.Position_covariance_type = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN;
+            // Do not initialize arrays here. The message pool initializes them.
         }
 
         protected override void SampleAndPublish()
         {
             Vector3 currentPos = transform.position;
             
-            // Apply Gaussian noise
+            // Add the Gaussian noise.
             if (_positionNoiseCEP > 0)
             {
                 currentPos += Stochastic.GenerateWhiteNoiseVector(_positionNoiseCEP);
             }
 
-            // Convert to WGS84
+            // Convert to WGS84 coordinates.
             GeoCoordinate wgs84 = _converter.ToWgs84(currentPos);
 
-            _msg.Latitude = wgs84.latitude;
-            _msg.Longitude = wgs84.longitude;
-            _msg.Altitude = wgs84.altitude;
+            var msg = _messagePool.GetOrCreateMessage();
+            if (msg.header == null) msg.header = new HeaderMsg();
+            msg.header.frame_id = _frameId;
+            RosTimeHelper.UpdateStamp(msg.header);
 
-            RosTimeHelper.UpdateStamp(_msg.Header.Stamp);
-            _publisher.Publish(_msg);
+            if (msg.status == null) msg.status = new NavSatStatusMsg();
+            msg.status.status = NavSatStatusMsg.STATUS_FIX;
+            msg.status.service = NavSatStatusMsg.SERVICE_GPS;
+
+            msg.latitude = wgs84.latitude;
+            msg.longitude = wgs84.longitude;
+            msg.altitude = wgs84.altitude;
+
+            if (msg.position_covariance == null || msg.position_covariance.Length != 9)
+            {
+                msg.position_covariance = new double[9];
+            }
+
+            // Calculate the covariance matrix from the Circular Error Probable.
+            double variance = Mathf.Pow(_positionNoiseCEP, 2);
+            msg.position_covariance[0] = variance;
+            msg.position_covariance[4] = variance;
+            msg.position_covariance[8] = variance;
+            msg.position_covariance_type = NavSatFixMsg.COVARIANCE_TYPE_DIAGONAL_KNOWN;
+
+            _rosTopic.Publish(msg);
         }
     }
 }

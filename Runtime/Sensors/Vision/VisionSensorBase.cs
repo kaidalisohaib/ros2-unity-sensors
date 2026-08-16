@@ -1,14 +1,16 @@
 using UnityEngine;
 using UnityEngine.Rendering;
-using ROS2;
+using Unity.Robotics.ROSTCPConnector.MessageGeneration;
+using RosMessageTypes.Std;
 using Ros2UnitySensors.Core;
+using Ros2UnitySensors.Utils;
 
 namespace Ros2UnitySensors.Sensors.Vision
 {
     /// <summary>
-    /// Base class for all camera-based vision sensors.
-    /// Manages RenderTexture creation, manual camera rendering to sync with physics/sensor loops,
-    /// and AsyncGPUReadback to avoid main-thread stalls.
+    /// Provide a base class for the camera sensors.
+    /// Create the RenderTexture and manage the manual camera rendering.
+    /// Download images from the GPU to the CPU.
     /// </summary>
     [RequireComponent(typeof(Camera))]
     public abstract class VisionSensorBase<T> : Ros2SensorBase<T> where T : Message, new()
@@ -22,92 +24,94 @@ namespace Ros2UnitySensors.Sensors.Vision
         protected Camera _camera;
         protected RenderTexture _rt;
         
-        // Expose the Texture2D so external UI scripts can visualize it
-        public Texture2D OutputTexture { get; protected set; }
+        // Expose the RenderTexture for the UI previews.
+        public RenderTexture PreviewTexture => _rt;
 
         protected bool _isReading = false;
-        protected byte[] _cachedData;
-        protected std_msgs.msg.Header _latestHeader;
+        protected HeaderMsg _latestHeader;
+
+        protected System.Action<UnityEngine.Rendering.AsyncGPUReadbackRequest> _readbackDelegate;
 
         protected override void PreInitialize()
         {
             _camera = GetComponent<Camera>();
-            _camera.enabled = false; // Disable automatic rendering to sync with our sensor loop
+            _camera.enabled = false; // Disable the automatic rendering.
             _camera.fieldOfView = _fov;
             _camera.nearClipPlane = _nearClip;
             _camera.farClipPlane = _farClip;
             
-            _latestHeader = new std_msgs.msg.Header { Frame_id = _frameId };
+            _latestHeader = new HeaderMsg { frame_id = _frameId };
+            _readbackDelegate = new System.Action<UnityEngine.Rendering.AsyncGPUReadbackRequest>(OnReadbackComplete);
             
             CreateRenderTexture();
         }
 
         protected abstract void CreateRenderTexture();
 
+        // Disable the FixedUpdate method. This prevents massive CPU spikes from simultaneous rendering.
+        protected override void FixedUpdate() { }
+
+        protected virtual void LateUpdate()
+        {
+            if (!_enabled || !_isInitialized || _rosTopic == null) return;
+
+            // Track the accumulator with visual frame time.
+            // The small visual frames stagger the renders.
+            _timeAccumulator += UnityEngine.Time.deltaTime;
+            while (_timeAccumulator >= _publishInterval)
+            {
+                SampleAndPublish();
+                _timeAccumulator -= _publishInterval;
+            }
+        }
+
         protected override void SampleAndPublish()
         {
             if (_rt == null || _camera == null || _isReading) return;
 
-            // Render manually at exactly the sensor publish interval
+            // Render the camera manually at the publish interval.
             _camera.targetTexture = _rt;
             _camera.Render();
 
-            // Record the timestamp when the frame was actually rendered
-            Utils.RosTimeHelper.UpdateStamp(_latestHeader.Stamp);
+            // Record the render timestamp.
+            RosTimeHelper.UpdateStamp(_latestHeader);
 
             _isReading = true;
             
-            // Depends on the texture format used by the subclass
+            // Get the texture format from the subclass.
             TextureFormat format = GetReadbackFormat();
             
-            AsyncGPUReadback.Request(_rt, 0, format, OnReadbackComplete);
+            UnityEngine.Rendering.AsyncGPUReadback.Request(_rt, 0, format, _readbackDelegate);
         }
 
         protected abstract TextureFormat GetReadbackFormat();
 
-        private void OnReadbackComplete(AsyncGPUReadbackRequest request)
+        protected virtual void OnReadbackComplete(AsyncGPUReadbackRequest request)
         {
             _isReading = false;
 
-            if (request.hasError || _ros2Node == null)
+            if (request.hasError || _rosTopic == null)
             {
                 return;
             }
 
-            var data = request.GetData<byte>();
-            if (data.Length == 0) return;
+            var nativeData = request.GetData<byte>();
+            if (nativeData.Length == 0) return;
 
-            if (_cachedData == null || _cachedData.Length != data.Length)
-            {
-                _cachedData = new byte[data.Length];
-            }
-
-            // Copy from native to managed array
-            data.CopyTo(_cachedData);
-
-            // Update the public Texture2D for UI visualization
-            if (OutputTexture != null)
-            {
-                OutputTexture.LoadRawTextureData(_cachedData);
-                OutputTexture.Apply();
-            }
-
-            // Let subclass construct and publish the message
-            ProcessAndPublishData(_cachedData, _latestHeader);
+            // The subclass constructs the message from the NativeArray.
+            // This prevents memory allocations.
+            ProcessAndPublishData(nativeData, _latestHeader);
         }
 
-        protected abstract void ProcessAndPublishData(byte[] rawData, std_msgs.msg.Header header);
+        protected abstract void ProcessAndPublishData(Unity.Collections.NativeArray<byte> rawData, HeaderMsg header);
 
         protected override void OnSensorDestroy()
         {
+            base.OnSensorDestroy();
             if (_rt != null)
             {
                 _rt.Release();
                 Destroy(_rt);
-            }
-            if (OutputTexture != null)
-            {
-                Destroy(OutputTexture);
             }
         }
     }

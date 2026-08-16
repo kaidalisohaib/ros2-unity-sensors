@@ -5,20 +5,20 @@ using Ros2UnitySensors.DataTypes;
 namespace Ros2UnitySensors.Utils
 {
     /// <summary>
-    /// Converts between local Unity coordinates (X=East, Z=North, Y=Up) and WGS84 Geodetic coordinates (Lat, Lon, Alt)
-    /// using UTM (Universal Transverse Mercator) projection with a scale factor of 0.9996.
+    /// Convert local Unity coordinates to WGS84 Geodetic coordinates.
+    /// Use the Universal Transverse Mercator projection.
     /// </summary>
     public class UtmCoordinateConverter
     {
-        // WGS84 Ellipsoid Constants
-        private const double a = 6378137.0; // Semi-major axis
-        private const double f = 1.0 / 298.257223563; // Flattening
-        private const double k0 = 0.9996; // UTM scale factor
+        // Set the WGS84 ellipsoid constants.
+        private const double a = 6378137.0; // Set the semi-major axis.
+        private const double f = 1.0 / 298.257223563; // Set the flattening.
+        private const double k0 = 0.9996; // Set the UTM scale factor.
         
-        private readonly double e2; // Eccentricity squared
+        private readonly double e2; // Set the squared eccentricity.
         private readonly double e4;
         private readonly double e6;
-        private readonly double ep2; // Second eccentricity squared
+        private readonly double ep2; // Set the second squared eccentricity.
 
         private readonly GeoCoordinate _origin;
         private readonly double _originEasting;
@@ -34,22 +34,21 @@ namespace Ros2UnitySensors.Utils
             e6 = e4 * e2;
             ep2 = e2 / (1 - e2);
 
-            // Calculate UTM Zone from longitude
+            // Calculate the UTM zone.
             _utmZone = (int)Math.Floor((origin.longitude + 180.0) / 6.0) + 1;
-            // Calculate central meridian for this zone (in radians)
+            // Calculate the central meridian.
             _centralMeridian = ((_utmZone - 1) * 6 - 180 + 3) * Math.PI / 180.0;
 
-            // Compute Easting and Northing of the origin
+            // Calculate the easting and northing of the origin.
             LatLonToUtm(origin.latitude, origin.longitude, out _originEasting, out _originNorthing);
         }
 
         /// <summary>
-        /// Converts a local Unity position (where X is East and Z is North relative to the origin) 
-        /// into a WGS84 GeoCoordinate.
+        /// Convert a local Unity position into a WGS84 GeoCoordinate.
         /// </summary>
         public GeoCoordinate ToWgs84(Vector3 localPosition)
         {
-            // Unity X = East, Unity Z = North, Unity Y = Up
+            // Read the local Unity position.
             double easting = _originEasting + localPosition.x;
             double northing = _originNorthing + localPosition.z;
             double altitude = _origin.altitude + localPosition.y;
@@ -82,7 +81,7 @@ namespace Ros2UnitySensors.Utils
                                                       + (5 - T + 9 * C + 4 * C * C) * A * A * A * A / 24 
                                                       + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * A * A * A * A * A * A / 720));
             
-            // False northing for southern hemisphere
+            // Add the false northing for the southern hemisphere.
             if (latDegrees < 0)
             {
                 northing += 10000000.0;
@@ -96,8 +95,7 @@ namespace Ros2UnitySensors.Utils
             double x = easting - 500000.0;
             double y = northing;
             
-            // Assume northern hemisphere by default. If we need southern, y -= 10000000.0
-            // Since origin dictates hemisphere in our simulation, we check the origin's latitude
+            // Check the origin latitude. Remove the false northing for the southern hemisphere.
             if (_origin.latitude < 0)
             {
                 y -= 10000000.0;

@@ -3,13 +3,13 @@ using UnityEngine;
 namespace Ros2UnitySensors.Utils
 {
     /// <summary>
-    /// Handles random number generation for sensor noise simulation.
+    /// Generate random numbers for the sensor noise simulation.
     /// </summary>
     public static class Stochastic
     {
         /// <summary>
-        /// Generates a standard normal distribution number (Mean = 0, StdDev = 1)
-        /// using the Box-Muller transform.
+        /// Generate a standard normal distribution number.
+        /// Use the Box-Muller transform to calculate the value.
         /// </summary>
         public static float GenerateGaussian()
         {
@@ -19,7 +19,7 @@ namespace Ros2UnitySensors.Utils
         }
 
         /// <summary>
-        /// Generates a Vector3 where each component is independent Gaussian noise.
+        /// Generate a Vector3 with independent Gaussian noise components.
         /// </summary>
         public static Vector3 GenerateWhiteNoiseVector(float stdDev)
         {
@@ -32,13 +32,13 @@ namespace Ros2UnitySensors.Utils
     }
 
     /// <summary>
-    /// Models a First-Order Gauss-Markov process (Bounded Random Walk).
-    /// Used for simulating sensor bias instability (like IMU drift) that naturally reverts toward zero.
+    /// Model a First-Order Gauss-Markov process.
+    /// Simulate the sensor bias instability. The drift reverts toward zero.
     /// </summary>
     public class GaussMarkovVector
     {
-        private float _coeffA; // Decay coefficient
-        private float _coeffB; // Driving noise scale
+        private float _coeffA; // Define the decay coefficient.
+        private float _coeffB; // Define the driving noise scale.
         
         public Vector3 CurrentBias { get; private set; }
 

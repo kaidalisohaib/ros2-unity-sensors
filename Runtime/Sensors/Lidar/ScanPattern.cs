@@ -5,25 +5,25 @@ using UnityEngine;
 namespace Ros2UnitySensors.Sensors.Lidar
 {
     /// <summary>
-    /// ScriptableObject defining a LiDAR scan pattern (local beam directions).
-    /// Used by Burst jobs to generate raycasts.
+    /// Define the LiDAR scan pattern.
+    /// The Burst jobs use this ScriptableObject to generate raycasts.
     /// </summary>
     [CreateAssetMenu(fileName = "NewScanPattern", menuName = "ROS2 Sensors/Lidar Scan Pattern")]
     public class ScanPattern : ScriptableObject
     {
-        [Tooltip("Number of vertical channels (lasers)")]
+        [Tooltip("Set the number of vertical channels.")]
         public int channels = 16;
         
-        [Tooltip("Number of horizontal points per 360 degree scan")]
+        [Tooltip("Set the number of horizontal points per scan.")]
         public int pointsPerScan = 1800;
         
-        [Tooltip("Upper vertical angle (degrees)")]
+        [Tooltip("Set the upper vertical angle in degrees.")]
         public float verticalAngleUpper = 15f;
         
-        [Tooltip("Lower vertical angle (degrees)")]
+        [Tooltip("Set the lower vertical angle in degrees.")]
         public float verticalAngleLower = -15f;
         
-        [Tooltip("Horizontal field of view (degrees)")]
+        [Tooltip("Set the horizontal field of view in degrees.")]
         public float horizontalFov = 360f;
 
         [HideInInspector]
@@ -32,8 +32,7 @@ namespace Ros2UnitySensors.Sensors.Lidar
         public int TotalPoints => localDirections != null ? localDirections.Length : 0;
 
         /// <summary>
-        /// Generates a standard spinning LiDAR pattern (like a Velodyne VLP-16).
-        /// Can be extended for solid-state (Livox) patterns.
+        /// Generate a spinning LiDAR pattern.
         /// </summary>
         public void GeneratePattern()
         {
@@ -50,7 +49,7 @@ namespace Ros2UnitySensors.Sensors.Lidar
                 {
                     float vAngle = verticalAngleLower + v * vAngleStep;
 
-                    // Convert spherical to Cartesian direction (Z is forward)
+                    // Convert the spherical direction to a Cartesian direction.
                     Quaternion rotation = Quaternion.Euler(-vAngle, hAngle, 0);
                     localDirections[index++] = rotation * Vector3.forward;
                 }
