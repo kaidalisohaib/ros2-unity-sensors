@@ -48,6 +48,9 @@ namespace Ros2UnitySensors.Sensors.Physics
         private Vector3 _lastPointVelocity;
         private Vector3 _lastAngularVelocity;
         private Quaternion _initialRotationInverse;
+
+        public Vector3 LastLinearAcceleration { get; private set; }
+        public Vector3 LastAngularVelocity { get; private set; }
         
         // Define sensor delay variables.
         private SensorDelayBuffer _delayBuffer;
@@ -87,6 +90,11 @@ namespace Ros2UnitySensors.Sensors.Physics
         {
             if (_targetRigidbody != null)
             {
+                if (_targetRigidbody.IsSleeping())
+                {
+                    _targetRigidbody.WakeUp();
+                }
+
                 float dt = UnityEngine.Time.fixedDeltaTime;
                 UnityEngine.Vector3 currentPointVelocity = _delayBuffer != null 
                     ? _delayBuffer.GetDelayedVelocityAtLocalOffset(_localSensorOffset, _simulatedDelay) 
@@ -158,6 +166,9 @@ namespace Ros2UnitySensors.Sensors.Physics
                 sensorLinearAccel += Stochastic.GenerateWhiteNoiseVector(_accelNoise);
                 sensorLinearAccel += _accelBias.CurrentBias;
             }
+
+            LastLinearAcceleration = sensorLinearAccel;
+            LastAngularVelocity = sensorAngularVel;
 
             // Create the message.
             var msg = _messagePool.GetOrCreateMessage();

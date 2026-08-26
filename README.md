@@ -21,7 +21,8 @@ A deterministic, high-performance sensor suite for Unity. It simulates robotics 
 * **IMU**: Publishes `sensor_msgs/Imu`. Calculates tangential and centripetal acceleration. Simulates Gauss-Markov bias instability.
 * **GNSS (GPS)**: Publishes `sensor_msgs/NavSatFix`. Converts Unity coordinates to WGS84 Geodetic coordinates via UTM projection.
 * **Odometry**: Publishes `nav_msgs/Odometry` with ground-truth relative poses.
-* **Elevation**: Publishes `sensor_msgs/Range`. Simulates altimeters or underwater pressure sensors.
+* **Fluid Pressure**: Publishes `sensor_msgs/FluidPressure`. Simulates hydrostatic depth gauges and barometers.
+* **Rangefinder**: Publishes `sensor_msgs/Range`. Simulates acoustic sonars, altimeters, and infrared ToF sensors.
 * **DVL**: Publishes `geometry_msgs/TwistWithCovarianceStamped`. Simulates acoustic bottom tracking.
 
 ### LiDAR
