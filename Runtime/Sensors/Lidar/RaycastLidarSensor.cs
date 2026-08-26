@@ -17,6 +17,8 @@ namespace Ros2UnitySensors.Sensors.Lidar
     /// </summary>
     public class RaycastLidarSensor : Ros2SensorBase<PointCloud2Msg>
     {
+        public event System.Action<NativeArray<PointXYZI_Raw>> OnDataReady;
+
         [Header("LiDAR Configuration")]
         [SerializeField] private ScanPattern _scanPattern;
         
@@ -122,6 +124,9 @@ namespace Ros2UnitySensors.Sensors.Lidar
                 _outputPoints.Reinterpret<byte>(16).CopyTo(msg.data);
 
                 _rosTopic.Publish(msg);
+                
+                // Notify visualizers
+                OnDataReady?.Invoke(_outputPoints);
             }
 
             // Update the pending time.

@@ -17,6 +17,7 @@ namespace Ros2UnitySensors.Editor
             // Wait for the next editor update. This prevents Shader.Find from failing.
             EditorApplication.delayCall += () => {
                 AddAlwaysIncludedShader("Sensor/URPLinearDepthBlit");
+                AddAlwaysIncludedShader("Sensor/PointCloudBillboard");
 #if USING_HDRP
                 AddAlwaysIncludedShader("Sensor/HDRPLinearDepthBlit");
 #endif

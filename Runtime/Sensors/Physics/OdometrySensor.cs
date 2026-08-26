@@ -24,6 +24,9 @@ namespace Ros2UnitySensors.Sensors.Physics
         private Vector3 _initialPosition;
         private Quaternion _initialRotationInverse;
 
+        public Vector3 LastLinearVelocity { get; private set; }
+        public Vector3 LastAngularVelocity { get; private set; }
+
         protected override void PreInitialize()
         {
             if (_targetRigidbody == null)
@@ -41,6 +44,15 @@ namespace Ros2UnitySensors.Sensors.Physics
         protected override void InitSensor()
         {
             // Do not initialize arrays here. The message pool initializes them.
+        }
+
+        protected override void FixedUpdate()
+        {
+            if (_targetRigidbody != null && _targetRigidbody.IsSleeping())
+            {
+                _targetRigidbody.WakeUp();
+            }
+            base.FixedUpdate();
         }
 
         protected override void SampleAndPublish()
@@ -74,6 +86,9 @@ namespace Ros2UnitySensors.Sensors.Physics
             Vector3 pointVelocity = _targetRigidbody.GetPointVelocity(transform.position);
             Vector3 localLinearVel = transform.InverseTransformDirection(pointVelocity);
             Vector3 localAngularVel = transform.InverseTransformDirection(_targetRigidbody.angularVelocity);
+
+            LastLinearVelocity = localLinearVel;
+            LastAngularVelocity = localAngularVel;
 
             if (msg.twist.twist.linear == null) msg.twist.twist.linear = new Vector3Msg();
             localLinearVel.ToFluPosition(msg.twist.twist.linear); // Apply the position transform to the linear velocity.

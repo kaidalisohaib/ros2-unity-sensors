@@ -6,12 +6,22 @@ using Unity.Robotics.ROSTCPConnector.MessageGeneration;
 namespace Ros2UnitySensors.Core
 {
     /// <summary>
+    /// Non-generic base class to allow custom Inspector styling across all sensors.
+    /// </summary>
+    public abstract class Ros2SensorBase : MonoBehaviour
+    {
+#if UNITY_EDITOR
+        public abstract string GetMessageType();
+#endif
+    }
+
+    /// <summary>
     /// Provide a base class for all Unity ROS 2 sensors.
     /// Distribute publishing schedules to prevent CPU spikes.
     /// Initialize publishers and zero-allocation MessagePools.
     /// </summary>
     [DefaultExecutionOrder(10)]
-    public abstract class Ros2SensorBase<T> : MonoBehaviour where T : Message, new()
+    public abstract class Ros2SensorBase<T> : Ros2SensorBase where T : Message, new()
     {
         [Header("ROS 2 TCP Configuration")]
         [SerializeField] protected string _topicName = "/sensor_data";
@@ -78,5 +88,15 @@ namespace Ros2UnitySensors.Core
         {
             if (_isInitialized) OnSensorDestroy();
         }
+
+#if UNITY_EDITOR
+        public override string GetMessageType()
+        {
+            // MessageRegistry may not be initialized in Edit Mode. 
+            // Instantiate a dummy message to safely read the constant name.
+            var dummyMsg = new T();
+            return dummyMsg.RosMessageName;
+        }
+#endif
     }
 }

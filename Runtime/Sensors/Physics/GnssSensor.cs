@@ -23,6 +23,10 @@ namespace Ros2UnitySensors.Sensors.Physics
         [Range(0f, 5f)]
         private float _positionNoiseCEP = 1.5f;
 
+        public float PositionNoiseCEP => _positionNoiseCEP;
+
+        public Vector3 LastSampledPosition { get; private set; }
+
         private UtmCoordinateConverter _converter;
 
         protected override void PreInitialize()
@@ -44,6 +48,8 @@ namespace Ros2UnitySensors.Sensors.Physics
             {
                 currentPos += Stochastic.GenerateWhiteNoiseVector(_positionNoiseCEP);
             }
+
+            LastSampledPosition = currentPos;
 
             // Convert to WGS84 coordinates.
             GeoCoordinate wgs84 = _converter.ToWgs84(currentPos);

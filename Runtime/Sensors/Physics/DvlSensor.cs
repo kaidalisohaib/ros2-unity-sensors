@@ -30,6 +30,8 @@ namespace Ros2UnitySensors.Sensors.Physics
         private SensorDelayBuffer _delayBuffer;
         private UnityEngine.Vector3 _localSensorOffset;
 
+        public UnityEngine.Vector3 LastMeasuredVelocity { get; private set; }
+
         protected override void PreInitialize()
         {
             if (_targetRigidbody == null)
@@ -47,7 +49,17 @@ namespace Ros2UnitySensors.Sensors.Physics
 
         protected override void InitSensor()
         {
-            // Do not initialize arrays here. The message pool initializes them.
+            // Do not initialize array lengths here. 
+            // The message pool initializes them based on the ROS message definition.
+        }
+
+        protected override void FixedUpdate()
+        {
+            if (_targetRigidbody != null && _targetRigidbody.IsSleeping())
+            {
+                _targetRigidbody.WakeUp();
+            }
+            base.FixedUpdate();
         }
 
         protected override void SampleAndPublish()
@@ -64,6 +76,8 @@ namespace Ros2UnitySensors.Sensors.Physics
             {
                 localVelocity += Stochastic.GenerateWhiteNoiseVector(_velocityNoise);
             }
+
+            LastMeasuredVelocity = localVelocity;
 
             var msg = _messagePool.GetOrCreateMessage();
             if (msg.header == null) msg.header = new HeaderMsg();
