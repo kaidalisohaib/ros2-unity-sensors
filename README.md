@@ -31,7 +31,7 @@ Full parameter reference and rover integration: `docs/SENSORS.md` in the rover s
 
 1. Add the McGill ROS-TCP-Connector fork (v0.7.0-mcgill.3 or later) to the project manifest. UPM packages cannot depend on git URLs, so it is not listed in `package.json`:
    `https://github.com/mcgill-robotics/ROS-TCP-Connector.git?path=/com.unity.robotics.ros-tcp-connector#v0.7.0-mcgill.3`
-2. Add this package (git URL or `file:` path).
+2. Add this package by git URL, pinned to a tag: `"com.ros2unity.sensors": "https://github.com/kaidalisohaib/ros2-unity-sensors.git#v1.1.0"`. To edit the package from a project, clone it into that project's `Packages/` folder; an embedded package there takes precedence over the manifest entry.
 3. On URP, depth sensors work out of the box. The pass is injected from script. To make the dependency explicit, run **Ros2UnitySensors > Setup URP Depth Feature**, which adds `SensorDepthRendererFeature` to the active URP renderer(s).
 4. To run the EditMode tests, add `"testables": ["com.ros2unity.sensors"]` to the project's `Packages/manifest.json`.
 
