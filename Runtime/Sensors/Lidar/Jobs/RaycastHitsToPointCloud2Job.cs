@@ -37,7 +37,13 @@ namespace Ros2UnitySensors.Sensors.Lidar.Jobs
             bool isValid = (minRange < distance && distance < maxRange && 
                             minRange < distanceNoised && distanceNoised < maxRange);
             
-            distance = isValid ? distanceNoised : 0;
+            if (!isValid)
+            {
+                // No return: NaN point (never a fake point at the sensor origin).
+                outputPoints[index] = new PointXYZI_Raw { x = float.NaN, y = float.NaN, z = float.NaN, intensity = 0f };
+                return;
+            }
+            distance = distanceNoised;
 
             int directionIndex = (index + indexOffset) % localDirections.Length;
             float3 localDir = localDirections[directionIndex];
@@ -46,7 +52,7 @@ namespace Ros2UnitySensors.Sensors.Lidar.Jobs
             float3 position = localDir * distance;
             
             // Calculate the intensity.
-            float intensity = (distance != 0) ? maxIntensity * sqrMinRange / (distance * distance) : 0;
+            float intensity = maxIntensity * sqrMinRange / (distance * distance);
 
             // Convert the position to the ROS frame.
             float3 fluPosition = new float3(position.z, -position.x, position.y);
@@ -69,5 +75,25 @@ namespace Ros2UnitySensors.Sensors.Lidar.Jobs
         public float y;
         public float z;
         public float intensity;
+    }
+
+    /// <summary>Copy the finite points to the front of the output and count them (drop mode).</summary>
+    [BurstCompile]
+    public struct CompactPointsJob : IJob
+    {
+        [ReadOnly] public NativeArray<PointXYZI_Raw> input;
+        [WriteOnly] public NativeArray<PointXYZI_Raw> output;
+        public NativeArray<int> count;
+
+        public void Execute()
+        {
+            int k = 0;
+            for (int i = 0; i < input.Length; i++)
+            {
+                var p = input[i];
+                if (!float.IsNaN(p.x)) output[k++] = p;
+            }
+            count[0] = k;
+        }
     }
 }

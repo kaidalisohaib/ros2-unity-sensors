@@ -2,7 +2,9 @@
     "name": "Ros2UnitySensorsEditor",
     "rootNamespace": "Ros2UnitySensors.Editor",
     "references": [
-        "Ros2UnitySensors"
+        "Ros2UnitySensors",
+        "Unity.RenderPipelines.Core.Runtime",
+        "Unity.RenderPipelines.Universal.Runtime"
     ],
     "includePlatforms": [
         "Editor"
@@ -16,8 +18,13 @@
     "versionDefines": [
         {
             "name": "com.unity.render-pipelines.high-definition",
-            "expression": "10.0.0",
+            "expression": "17.0.0",
             "define": "USING_HDRP"
+        },
+        {
+            "name": "com.unity.render-pipelines.universal",
+            "expression": "17.0.0",
+            "define": "USING_URP"
         }
     ],
     "noEngineReferences": false

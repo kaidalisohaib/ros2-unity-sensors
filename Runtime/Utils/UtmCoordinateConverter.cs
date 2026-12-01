@@ -7,7 +7,10 @@ namespace Ros2UnitySensors.Utils
     /// <summary>
     /// Convert local Unity coordinates to WGS84 Geodetic coordinates.
     /// Use the Universal Transverse Mercator projection.
+    /// Deprecated: it treats Unity +Z as UTM grid north rather than true north.
+    /// Use <see cref="Ros2UnitySensors.Core.GeoReference"/> (exact ECEF/ENU tangent plane).
     /// </summary>
+    [Obsolete("Use Ros2UnitySensors.Core.GeoReference (true-north local tangent plane).")]
     public class UtmCoordinateConverter
     {
         // Set the WGS84 ellipsoid constants.

@@ -1,49 +1,46 @@
 # ROS 2 Unity Sensors
 
-A deterministic, high-performance sensor suite for Unity. It simulates robotics sensors using the ROS-TCP-Connector.
+Seeded, sim-time-stamped robotics sensors for Unity 6, published over the ROS-TCP-Connector.
 
-## Features
+## What it does
 
-* **Cross-Platform**: Works on Windows, Linux, and macOS without C++ compilation.
-* **Cross-Pipeline**: Supports both URP (Universal Render Pipeline) and HDRP (High Definition Render Pipeline) natively.
-* **Zero-Allocation**: Uses `MessagePool<T>` to prevent C# garbage collection spikes.
-* **High Performance**: Uses the C# Burst Job System and `NativeArray<T>` for LiDAR and Vision unprojection calculations.
-* **Asynchronous Readback**: Vision sensors download GPU textures asynchronously to prevent main thread stalls.
+* **Sim time everywhere.** `SimulationClock` publishes `/clock` from fixed-step physics time, starting at 0 on each launch. Every stamp comes from `SimClock`, so no message is ever stamped ahead of `/clock`.
+* **Reproducible noise.** `SensorRandom.GlobalSeed` seeds one stream per sensor (derived from the seed and a stable sensor id).
+* **Connection gating.** Nothing is queued while the connector is disconnected (`SensorRuntime.CanPublish`).
+* **Cameras render on demand.** `CameraRenderManager` renders each sensor camera only on its own schedule and only while the image is needed. Camera components stay disabled.
+* **Little per-frame garbage.** Messages come from `MessagePool<T>`, and JPEG goes from `AsyncGPUReadback` data through `ImageConversion.EncodeNativeArrayToJPG` into a reused buffer (`CompressedImageMsg.dataLength`).
+* **Georeferencing.** `GeoReference` maps Unity to WGS84 exactly, through ECEF and the local ENU tangent plane in double precision. Unity +X is east, +Z is north and +Y is up.
+* **URP 17 (RenderGraph) depth.** A RenderGraph pass writes linear eye depth into an RFloat target, only for cameras that carry a depth sensor. The HDRP custom-pass path is kept.
 
-## Included Sensors
+## Sensors
 
-### Vision
-* **RGB Camera**: Publishes `sensor_msgs/Image` (rgb8) and `sensor_msgs/CameraInfo`. Supports direct hardware JPEG compression.
-* **Depth Camera**: Publishes `sensor_msgs/Image` (32FC1). Outputs linear Z depth in meters.
-* **RGB-D Camera**: Publishes `sensor_msgs/PointCloud2`. Computes aligned 3D point clouds via Burst jobs.
+| Component | Output |
+|---|---|
+| `ImuSensor` | `sensor_msgs/Imu`. Allan-variance noise. ENU (true north) or relative orientation. |
+| `MagnetometerSensor` | `sensor_msgs/MagneticField`. Earth field from intensity, inclination and declination. |
+| `GnssSensor` | `NavSatFix` with standalone, SBAS, RTK float and RTK fixed modes. Gauss-Markov plus white noise, sky mask. Also `/gps/vel`, `/gps/heading` (dual antenna or COG) and legacy `roverGPSData`. |
+| `RealSenseD455Sensor` | Colour (rgb8 and jpeg), depth 16UC1, aligned depth, camera_info and an optional PointCloud2. Intel disparity-noise model. |
+| `CompressedWebcamSensor` | C920-like JPEG `CompressedImage` and camera_info. |
+| `RgbCameraSensor`, `DepthCameraSensor`, `RgbdCameraSensor` | Generic camera, depth and point-cloud sensors. |
+| `RaycastLidarSensor` | `PointCloud2` XYZI. No-returns are dropped or set to NaN. |
+| `OdometrySensor`, `FluidPressureSensor`, `RangefinderSensor`, `DvlSensor` | As before. |
 
-### Physics & Navigation
-* **IMU**: Publishes `sensor_msgs/Imu`. Calculates tangential and centripetal acceleration. Simulates Gauss-Markov bias instability.
-* **GNSS (GPS)**: Publishes `sensor_msgs/NavSatFix`. Converts Unity coordinates to WGS84 Geodetic coordinates via UTM projection.
-* **Odometry**: Publishes `nav_msgs/Odometry` with ground-truth relative poses.
-* **Fluid Pressure**: Publishes `sensor_msgs/FluidPressure`. Simulates hydrostatic depth gauges and barometers.
-* **Rangefinder**: Publishes `sensor_msgs/Range`. Simulates acoustic sonars, altimeters, and infrared ToF sensors.
-* **DVL**: Publishes `geometry_msgs/TwistWithCovarianceStamped`. Simulates acoustic bottom tracking.
-
-### LiDAR
-* **Raycast LiDAR**: Publishes `sensor_msgs/PointCloud2`. Uses batched `RaycastCommand` jobs for spinning or solid-state patterns.
+Full parameter reference and rover integration: `docs/SENSORS.md` in the rover sim repository.
 
 ## Installation
 
-1. **Crucial:** You must install our optimized forks of the ROS-TCP-Connector and ROS-TCP-Endpoint. The official versions will bottleneck on high-bandwidth sensor data.
-   - **ROS-TCP-Connector (Unity)**: Install via Unity Package Manager using git URL:
-     `https://github.com/kaidalisohaib/ROS-TCP-Connector.git?path=/com.unity.robotics.ros-tcp-connector#main-ros2-optimized`
-   - **ROS-TCP-Endpoint (ROS 2)**: Clone the `main-ros2-optimized` branch from [kaidalisohaib/ROS-TCP-Endpoint](https://github.com/kaidalisohaib/ROS-TCP-Endpoint) into your `ros2_ws` and build it.
-2. Install this package via the Unity Package Manager (UPM).
-3. Ensure you have `com.unity.burst`, `com.unity.mathematics`, and `com.unity.collections` installed.
-4. Attach a sensor script to a `GameObject`.
-5. Configure the sensor properties in the Inspector.
+1. Add the McGill ROS-TCP-Connector fork (v0.7.0-mcgill.3 or later) to the project manifest. UPM packages cannot depend on git URLs, so it is not listed in `package.json`:
+   `https://github.com/mcgill-robotics/ROS-TCP-Connector.git?path=/com.unity.robotics.ros-tcp-connector#v0.7.0-mcgill.3`
+2. Add this package (git URL or `file:` path).
+3. On URP, depth sensors work out of the box. The pass is injected from script. To make the dependency explicit, run **Ros2UnitySensors > Setup URP Depth Feature**, which adds `SensorDepthRendererFeature` to the active URP renderer(s).
+4. To run the EditMode tests, add `"testables": ["com.ros2unity.sensors"]` to the project's `Packages/manifest.json`.
 
-## Performance Tuning
+## Performance tuning
 
-To prevent bottlenecking the `ros_tcp_endpoint` (which is single-threaded Python):
-1. **Use Compressed Images**: Check `Publish Compressed` on RGB cameras.
-2. **Increase Socket Buffers**: Start the ROS 2 endpoint with a larger socket buffer (e.g. 4 MB):
-   ```bash
-   ros2 run ros_tcp_endpoint default_server_endpoint --ros-args -p buffer_size:=4194304
-   ```
+* Prefer compressed images. Raw rgb8 at 1280x720 and 15 Hz is about 41 MB/s.
+* Start the ROS 2 endpoint with a larger socket buffer:
+  ```bash
+  ros2 run ros_tcp_endpoint default_server_endpoint --ros-args -p buffer_size:=4194304
+  ```
+* `CameraRenderManager.MaxCapturesPerFrame` spreads camera renders over frames.
+* `SensorRuntime.CamerasEnabled = false` turns every camera off for physics-only runs.

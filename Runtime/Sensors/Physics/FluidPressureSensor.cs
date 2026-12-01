@@ -104,7 +104,7 @@ namespace Ros2UnitySensors.Sensors.Physics
             // Add the Gaussian noise.
             if (_pressureNoiseStdDev > 0)
             {
-                pressurePa += Stochastic.GenerateGaussian() * _pressureNoiseStdDev;
+                pressurePa += (float)Rng.Gaussian() * _pressureNoiseStdDev;
             }
 
             LastMeasuredPressure = pressurePa;
@@ -118,7 +118,7 @@ namespace Ros2UnitySensors.Sensors.Physics
             msg.fluid_pressure = pressurePa;
             msg.variance = _pressureNoiseStdDev * _pressureNoiseStdDev;
 
-            _rosTopic.Publish(msg);
+            Publish(msg);
 
             // Derive the noisy depth directly from the noisy pressure reading.
             float noisyDepth = (pressurePa - _atmosphericPressure) / (fluidDensity * gravity);
@@ -131,7 +131,7 @@ namespace Ros2UnitySensors.Sensors.Physics
                 distanceMsg.data = noisyDepth;
 
                 _linearDistancePublisher.SetMessagePool(_linearDistancePool);
-                _linearDistancePublisher.Publish(distanceMsg);
+                TryPublish(_linearDistancePublisher, _linearDistancePool, distanceMsg);
             }
         }
     }

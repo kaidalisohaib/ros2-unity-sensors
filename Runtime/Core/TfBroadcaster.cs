@@ -41,6 +41,7 @@ namespace Ros2UnitySensors.Core
         private MessagePool<TFMessageMsg> _tfPool;
         private float _timeAccumulator;
         private float _publishInterval;
+        private readonly RosMessageTypes.BuiltinInterfaces.TimeMsg _stamp = new RosMessageTypes.BuiltinInterfaces.TimeMsg();
 
         private void Awake()
         {
@@ -63,14 +64,17 @@ namespace Ros2UnitySensors.Core
             _timeAccumulator += Time.fixedDeltaTime;
             if (_timeAccumulator >= _publishInterval)
             {
-                PublishTf();
-                _timeAccumulator = 0f;
+                // Subtract the period (drift-free); drop the backlog if we fell behind.
+                _timeAccumulator -= _publishInterval;
+                if (_timeAccumulator >= _publishInterval) _timeAccumulator = 0f;
+                if (SensorRuntime.CanPublish) PublishTf();
             }
         }
 
         private void PublishTf()
         {
             var msg = _tfPool.GetOrCreateMessage();
+            SimClock.Stamp(_stamp);
             if (msg.transforms == null || msg.transforms.Length != _transforms.Length)
             {
                 msg.transforms = new TransformStampedMsg[_transforms.Length];
@@ -99,8 +103,9 @@ namespace Ros2UnitySensors.Core
                 transformMsg.header.frame_id = string.IsNullOrEmpty(mapping.parentFrameId) ? _baseFrameId : mapping.parentFrameId;
                 transformMsg.child_frame_id = mapping.childFrameId;
 
-                // Update the timestamp.
-                RosTimeHelper.UpdateStamp(transformMsg.header);
+                // One stamp for the whole message.
+                if (transformMsg.header.stamp == null) transformMsg.header.stamp = new RosMessageTypes.BuiltinInterfaces.TimeMsg();
+                SimClock.CopyTime(_stamp, transformMsg.header.stamp);
 
                 // Convert the local position to the ROS FLU frame.
                 Vector3 localPos = mapping.sensorTransform.localPosition;

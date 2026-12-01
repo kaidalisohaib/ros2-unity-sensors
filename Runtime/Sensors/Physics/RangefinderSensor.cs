@@ -90,7 +90,7 @@ namespace Ros2UnitySensors.Sensors.Physics
             // Add the Gaussian noise.
             if (measuredDistance > 0 && measuredDistance < _maxRange)
             {
-                measuredDistance += Stochastic.GenerateGaussian() * _noiseStdDev;
+                measuredDistance += (float)Rng.Gaussian() * _noiseStdDev;
             }
 
             // Clamp the measurement.
@@ -110,7 +110,7 @@ namespace Ros2UnitySensors.Sensors.Physics
             // Clamp the measurement.
             msg.range = Mathf.Clamp(measuredDistance, _minRange, _maxRange);
 
-            _rosTopic.Publish(msg);
+            Publish(msg);
         }
     }
 }

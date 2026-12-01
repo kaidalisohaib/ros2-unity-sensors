@@ -1,36 +1,16 @@
-using System;
 using RosMessageTypes.BuiltinInterfaces;
+using Ros2UnitySensors.Core;
 
 namespace Ros2UnitySensors.Utils
 {
+    /// <summary>
+    /// Legacy helper kept for compatibility. Stamps now come from <see cref="SimClock"/>
+    /// (fixed-step sim time), never from Time.time.
+    /// </summary>
     public static class RosTimeHelper
     {
-        /// <summary>
-        /// Update the ROS timestamp with the simulation time.
-        /// </summary>
-        public static void UpdateStamp(TimeMsg stamp)
-        {
-            double simTime = UnityEngine.Time.timeAsDouble;
-            
-            // Set the seconds. This matches the ROS-TCP-Connector type definition.
-#if !ROS2
-            stamp.sec = (uint)Math.Floor(simTime);
-#else
-            stamp.sec = (int)Math.Floor(simTime);
-#endif
-            
-            // Calculate the nanosecond remainder. This prevents precision loss.
-            double fractional = simTime - Math.Floor(simTime);
-            stamp.nanosec = (uint)(fractional * 1e9);
-        }
+        public static void UpdateStamp(TimeMsg stamp) => SimClock.Stamp(stamp);
 
-        public static void UpdateStamp(RosMessageTypes.Std.HeaderMsg header)
-        {
-            if (header.stamp == null)
-            {
-                header.stamp = new TimeMsg();
-            }
-            UpdateStamp(header.stamp);
-        }
+        public static void UpdateStamp(RosMessageTypes.Std.HeaderMsg header) => SimClock.Stamp(header);
     }
 }

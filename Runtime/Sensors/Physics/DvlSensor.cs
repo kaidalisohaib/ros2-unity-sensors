@@ -74,7 +74,7 @@ namespace Ros2UnitySensors.Sensors.Physics
 
             if (_enableNoise)
             {
-                localVelocity += Stochastic.GenerateWhiteNoiseVector(_velocityNoise);
+                localVelocity += Rng.GaussianVector3(_velocityNoise);
             }
 
             LastMeasuredVelocity = localVelocity;
@@ -106,7 +106,7 @@ namespace Ros2UnitySensors.Sensors.Physics
             msg.twist.twist.angular.y = 0;
             msg.twist.twist.angular.z = 0; // Set angular velocity to zero. The DVL only measures linear translation.
 
-            _rosTopic.Publish(msg);
+            Publish(msg);
         }
     }
 }

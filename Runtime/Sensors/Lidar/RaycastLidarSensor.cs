@@ -15,6 +15,9 @@ namespace Ros2UnitySensors.Sensors.Lidar
     /// Use Burst and the Unity Job System for batched physics raycasts.
     /// Construct a sensor_msgs/PointCloud2 in native memory.
     /// </summary>
+    /// <summary>What to do with beams that have no valid return.</summary>
+    public enum LidarInvalidPointMode { Drop, NaN }
+
     public class RaycastLidarSensor : Ros2SensorBase<PointCloud2Msg>
     {
         public event System.Action<NativeArray<PointXYZI_Raw>> OnDataReady;
@@ -33,6 +36,17 @@ namespace Ros2UnitySensors.Sensors.Lidar
         [Header("Noise & Intensity")]
         [SerializeField] private float _noiseStdDev = 0.01f;
         [SerializeField] private float _maxIntensity = 255f;
+        [SerializeField, Tooltip("Drop: unorganised cloud of valid points only (width varies). NaN: fixed-size cloud with NaN for no return.")]
+        private LidarInvalidPointMode _invalidPointMode = LidarInvalidPointMode.Drop;
+
+        public LidarInvalidPointMode InvalidPointMode { get => _invalidPointMode; set => _invalidPointMode = value; }
+        public float MinRange { get => _minRange; set => _minRange = Mathf.Max(0, value); }
+        public float MaxRange { get => _maxRange; set => _maxRange = Mathf.Max(_minRange, value); }
+        public LayerMask LayerMask { get => _layerMask; set => _layerMask = value; }
+        public float NoiseStdDev { get => _noiseStdDev; set => _noiseStdDev = Mathf.Max(0, value); }
+
+        private NativeArray<PointXYZI_Raw> _compacted;
+        private NativeArray<int> _compactCount;
 
         // Define double buffering state variables.
         private JobHandle _pendingJobHandle;
@@ -74,7 +88,9 @@ namespace Ros2UnitySensors.Sensors.Lidar
                 _localDirections[i] = _scanPattern.localDirections[i];
             }
 
-            _random = new Random((uint)System.DateTime.Now.Ticks);
+            _random = new Random(Rng.NextUInt() | 1u);
+            _compacted = new NativeArray<PointXYZI_Raw>(_pointsPerFrame, Allocator.Persistent);
+            _compactCount = new NativeArray<int>(1, Allocator.Persistent);
             _pendingTime = new RosMessageTypes.BuiltinInterfaces.TimeMsg();
         }
 
@@ -92,42 +108,45 @@ namespace Ros2UnitySensors.Sensors.Lidar
                 // Wait for the job to complete. This blocks the main thread.
                 _pendingJobHandle.Complete();
 
-                // Initialize the PointCloud2 message.
-                var msg = _messagePool.GetOrCreateMessage();
-                if (msg.header == null) msg.header = new HeaderMsg();
-                if (msg.header.stamp == null) msg.header.stamp = new RosMessageTypes.BuiltinInterfaces.TimeMsg();
-                
-                msg.header.frame_id = _frameId;
-                msg.header.stamp.sec = _pendingTime.sec;
-                msg.header.stamp.nanosec = _pendingTime.nanosec;
-                
-                msg.height = 1;
-                msg.width = (uint)_pointsPerFrame;
-                
-                if (_cachedFields == null)
+                // Drop invalid returns, or keep them as NaN (organised by beam index).
+                NativeArray<PointXYZI_Raw> points = _outputPoints;
+                int count = _pointsPerFrame;
+                if (_invalidPointMode == LidarInvalidPointMode.Drop)
                 {
-                    _cachedFields = PointCloud2Builder.CreateXYZIFields();
-                }
-                msg.fields = _cachedFields;
-                
-                msg.is_bigendian = false;
-                msg.point_step = 16;
-                msg.row_step = (uint)(_pointsPerFrame * 16);
-                msg.is_dense = false;
-
-                if (msg.data == null || msg.data.Length != _pointsPerFrame * 16) 
-                {
-                    msg.data = new byte[_pointsPerFrame * 16];
+                    new CompactPointsJob { input = _outputPoints, output = _compacted, count = _compactCount }.Run();
+                    count = _compactCount[0];
+                    points = _compacted;
                 }
 
-                // Copy the data to the managed byte array. Publish the data.
-                _outputPoints.Reinterpret<byte>(16).CopyTo(msg.data);
-
-                _rosTopic.Publish(msg);
+                if (SensorRuntime.CanPublish)
+                {
+                    var msg = _messagePool.GetOrCreateMessage();
+                    if (msg.header == null) msg.header = new HeaderMsg();
+                    if (msg.header.stamp == null) msg.header.stamp = new RosMessageTypes.BuiltinInterfaces.TimeMsg();
+                    msg.header.frame_id = _frameId;
+                    msg.header.stamp.sec = _pendingTime.sec;
+                    msg.header.stamp.nanosec = _pendingTime.nanosec;
+                    msg.height = 1;
+                    msg.width = (uint)count;
+                    if (_cachedFields == null) _cachedFields = PointCloud2Builder.CreateXYZIFields();
+                    msg.fields = _cachedFields;
+                    msg.is_bigendian = false;
+                    msg.point_step = 16;
+                    msg.row_step = (uint)(count * 16);
+                    msg.is_dense = _invalidPointMode == LidarInvalidPointMode.Drop;
+                    // PointCloud2 has no length field, so the array must match exactly (reallocated when the count changes).
+                    if (msg.data == null || msg.data.Length != count * 16) msg.data = new byte[count * 16];
+                    if (count > 0) points.GetSubArray(0, count).Reinterpret<byte>(16).CopyTo(msg.data);
+                    Publish(msg);
+                }
                 
                 // Notify visualizers
                 OnDataReady?.Invoke(_outputPoints);
+                _hasPendingData = false;
             }
+
+            // Nothing needs the next scan: skip the raycasts.
+            if (!SensorRuntime.CanPublish && OnDataReady == null) return;
 
             // Update the pending time.
             RosTimeHelper.UpdateStamp(_pendingTime);
@@ -194,6 +213,8 @@ namespace Ros2UnitySensors.Sensors.Lidar
             if (_raycastHits.IsCreated) _raycastHits.Dispose();
             if (_outputPoints.IsCreated) _outputPoints.Dispose();
             if (_localDirections.IsCreated) _localDirections.Dispose();
+            if (_compacted.IsCreated) _compacted.Dispose();
+            if (_compactCount.IsCreated) _compactCount.Dispose();
         }
     }
 }

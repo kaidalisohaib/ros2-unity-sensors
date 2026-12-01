@@ -1,324 +1,147 @@
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Experimental.Rendering;
 using Unity.Collections;
-using Unity.Collections.LowLevel.Unsafe;
-using Unity.Burst;
 using Unity.Jobs;
-using RosMessageTypes.Sensor;
-using RosMessageTypes.Std;
 using Unity.Robotics.ROSTCPConnector;
-using Unity.Robotics.ROSTCPConnector.MessageGeneration;
+using RosMessageTypes.Sensor;
+using RosMessageTypes.BuiltinInterfaces;
+using Ros2UnitySensors.Core;
 using Ros2UnitySensors.Sensors.Vision.Jobs;
 
 namespace Ros2UnitySensors.Sensors.Vision
 {
+    public enum DepthEncoding { Float32Metres, UInt16Millimetres }
+
     /// <summary>
-    /// Simulate a depth camera sensor.
-    /// Publishes sensor_msgs/Image with 32FC1 encoding (meters).
+    /// Generic depth camera: sensor_msgs/Image 32FC1 (metres, NaN = no return) or 16UC1
+    /// (millimetres, 0 = no return) plus camera_info. Depth comes from <see cref="LinearDepthCapture"/>
+    /// (URP RenderGraph pass or HDRP custom pass). For a RealSense D455 use <see cref="RealSenseD455Sensor"/>.
     /// </summary>
     public class DepthCameraSensor : VisionSensorBase<ImageMsg>
     {
-        [Header("Depth Configuration")]
-        [SerializeField, Tooltip("Material using Sensor/URPLinearDepthBlit or HDRPLinearDepthBlit")]
-        private Material _linearDepthMaterial;
-
-        [SerializeField, Tooltip("Enable sensor_msgs/Image (32FC1) publishing.")]
-        private bool _publishRawImage = true;
-        
-        [SerializeField, Tooltip("Enable sensor_msgs/CompressedImage (16UC1 PNG) publishing.")]
+        [Header("Depth")]
+        [SerializeField] private DepthEncoding _encoding = DepthEncoding.Float32Metres;
+        [SerializeField] private float _minRange = 0.1f;
+        [SerializeField] private float _maxRange = 50f;
+        [SerializeField, Tooltip("Also publish 16UC1 PNG on <topic>/compressedDepth-style <topic>/compressed (allocates per frame).")]
         private bool _publishCompressed = false;
 
-        private RosTopicState _cameraInfoTopic;
-        private MessagePool<CameraInfoMsg> _cameraInfoPool;
-
+        private LinearDepthCapture _depth;
         private RosTopicState _compressedTopic;
         private MessagePool<CompressedImageMsg> _compressedPool;
+        private readonly CameraInfoPublisher _info = new CameraInfoPublisher();
+        private NativeArray<ushort> _mm;
+        private NativeArray<float> _scratch;
 
-        private RenderTexture _dummyDepthRt;
+        public DepthEncoding Encoding { get => _encoding; set => _encoding = value; }
+        public float MinRange { get => _minRange; set => _minRange = Mathf.Max(0, value); }
+        public float MaxRange { get => _maxRange; set => _maxRange = Mathf.Max(_minRange, value); }
 
-#if USING_HDRP
-        private UnityEngine.Rendering.HighDefinition.CustomPassVolume _hdrpPassVolume;
-        private HDRPDepthCapturePass _hdrpDepthPass;
-#endif
+        protected override TextureFormat GetReadbackFormat() => TextureFormat.RFloat;
 
-        private double[] _cachedD;
-        private double[] _cachedK;
-        private double[] _cachedP;
-        private double[] _cachedR;
-
-        protected override void CreateRenderTexture()
+        protected override void PreInitialize()
         {
-            // Set depth bits to 0. The target only stores the 32-bit float.
-            _rt = new RenderTexture(_resolution.x, _resolution.y, 0, RenderTextureFormat.RFloat)
-            {
-                name = "DepthCamera_LinearRT",
-                filterMode = FilterMode.Point
-            };
-            _rt.Create();
-            
-            if (_linearDepthMaterial == null)
-            {
-#if USING_HDRP
-                Shader shader = Shader.Find("Sensor/HDRPLinearDepthBlit");
-#else
-                Shader shader = Shader.Find("Sensor/URPLinearDepthBlit");
-#endif
-                if (shader != null)
-                {
-                    _linearDepthMaterial = new Material(shader);
-                }
-                else
-                {
-                    Debug.LogError("[DepthCameraSensor] Depth blit shader not found!");
-                }
-            }
+            _compressedPool = new MessagePool<CompressedImageMsg>(4);
+            base.PreInitialize();
+            _camera.allowHDR = false;
+            _camera.allowMSAA = false;
         }
 
-        protected override TextureFormat GetReadbackFormat()
+        protected override void RegisterPublishers()
         {
-            return TextureFormat.RFloat;
+            base.RegisterPublishers();
+            _compressedTopic = _publishCompressed ? Advertise(_topicName + "/compressed", _compressedPool) : null;
+            _info.SetTopic(Advertise(CameraTopics.BaseOf(_topicName) + "/camera_info", _info.Pool));
         }
 
-        private bool _isReversedZ;
-
-        protected override void InitSensor()
+        protected override void CreateTargets()
         {
-            _isReversedZ = SystemInfo.usesReversedZBuffer;
-            
-            // Disable expensive rendering features.
-            if (_camera != null)
-            {
-                _camera.allowHDR = false;
-                _camera.allowMSAA = false;
-            }
-
-#if USING_HDRP
-            _hdrpPassVolume = _camera.gameObject.GetComponent<UnityEngine.Rendering.HighDefinition.CustomPassVolume>();
-            if (_hdrpPassVolume == null)
-                _hdrpPassVolume = _camera.gameObject.AddComponent<UnityEngine.Rendering.HighDefinition.CustomPassVolume>();
-
-            _hdrpPassVolume.isGlobal = false;
-            _hdrpPassVolume.targetCamera = _camera;
-            _hdrpPassVolume.injectionPoint = UnityEngine.Rendering.HighDefinition.CustomPassInjectionPoint.AfterPostProcess;
-
-            _hdrpDepthPass = _hdrpPassVolume.AddPassOfType<HDRPDepthCapturePass>() as HDRPDepthCapturePass;
-            if (_hdrpDepthPass != null)
-            {
-                _hdrpDepthPass.name = "DepthCapture_Linear";
-                _hdrpDepthPass.linearDepthMaterial = _linearDepthMaterial;
-                _hdrpDepthPass.outputRenderTexture = _rt;
-            }
-#endif
-
-            string baseTopic = _topicName;
-            if (baseTopic.EndsWith("/image_rect_raw")) baseTopic = baseTopic.Substring(0, baseTopic.Length - "/image_rect_raw".Length);
-            if (baseTopic.EndsWith("/image_raw")) baseTopic = baseTopic.Substring(0, baseTopic.Length - "/image_raw".Length);
-            
-            _cameraInfoTopic = ROSConnection.GetOrCreateInstance().RegisterPublisher<CameraInfoMsg>($"{baseTopic}/camera_info");
-            _cameraInfoPool = new MessagePool<CameraInfoMsg>(3);
-            _cameraInfoTopic.SetMessagePool(_cameraInfoPool);
-
-            if (_publishCompressed)
-            {
-                _compressedTopic = ROSConnection.GetOrCreateInstance().RegisterPublisher<CompressedImageMsg>($"{_topicName}/compressed");
-                _compressedPool = new MessagePool<CompressedImageMsg>(3);
-                _compressedTopic.SetMessagePool(_compressedPool);
-            }
-
-            // Cache intrinsic matrices.
-            _cachedD = new double[5];
-            _cachedK = new double[9];
-            _cachedP = new double[12];
-            _cachedR = new double[9];
-
-            double f = (_resolution.y / 2.0) / Mathf.Tan(_fov * 0.5f * Mathf.Deg2Rad);
-            double cx = _resolution.x / 2.0;
-            double cy = _resolution.y / 2.0;
-
-            _cachedK[0] = f; _cachedK[1] = 0; _cachedK[2] = cx;
-            _cachedK[3] = 0; _cachedK[4] = f; _cachedK[5] = cy;
-            _cachedK[6] = 0; _cachedK[7] = 0; _cachedK[8] = 1;
-
-            _cachedP[0] = f; _cachedP[1] = 0; _cachedP[2] = cx; _cachedP[3] = 0;
-            _cachedP[4] = 0; _cachedP[5] = f; _cachedP[6] = cy; _cachedP[7] = 0;
-            _cachedP[8] = 0; _cachedP[9] = 0; _cachedP[10] = 1; _cachedP[11] = 0;
-
-            _cachedR[0] = 1; _cachedR[1] = 0; _cachedR[2] = 0;
-            _cachedR[3] = 0; _cachedR[4] = 1; _cachedR[5] = 0;
-            _cachedR[6] = 0; _cachedR[7] = 0; _cachedR[8] = 1;
+            base.CreateTargets();
+            _depth = new LinearDepthCapture(_camera, _resolution.x, _resolution.y, "DepthCamera_Linear");
         }
 
-        protected override void SampleAndPublish()
+        protected override void ReleaseTargets()
         {
-            if (_rt == null || _camera == null || _isReading) return;
+            _depth?.Dispose();
+            _depth = null;
+            if (_mm.IsCreated) _mm.Dispose();
+            if (_scratch.IsCreated) _scratch.Dispose();
+            base.ReleaseTargets();
+        }
 
-#if USING_HDRP
-            // The CustomPass handles the depth blit.
-            // Use a dummy target to sink the output.
-            if (_dummyDepthRt == null || _dummyDepthRt.width != 1 || _dummyDepthRt.height != 1)
-            {
-                if (_dummyDepthRt != null) RenderTexture.ReleaseTemporary(_dummyDepthRt);
-                _dummyDepthRt = RenderTexture.GetTemporary(1, 1, 0, RenderTextureFormat.ARGB32);
-            }
-
-            var oldTarget = _camera.targetTexture;
-            _camera.targetTexture = _dummyDepthRt;
-            _camera.Render();
-            _camera.targetTexture = oldTarget;
-#else
-            // Blit the depth target manually.
-            if (_dummyDepthRt == null || _dummyDepthRt.width != _resolution.x || _dummyDepthRt.height != _resolution.y)
-            {
-                if (_dummyDepthRt != null) RenderTexture.ReleaseTemporary(_dummyDepthRt);
-                _dummyDepthRt = RenderTexture.GetTemporary(_resolution.x, _resolution.y, 32, RenderTextureFormat.Depth);
-            }
-
-            var oldTarget = _camera.targetTexture;
-            _camera.targetTexture = _dummyDepthRt;
-            _camera.Render();
-            _camera.targetTexture = oldTarget;
-
-            if (_linearDepthMaterial != null)
-            {
-                float near = _camera.nearClipPlane;
-                float far = _camera.farClipPlane;
-                
-                Vector4 zParams = new Vector4();
-                if (_isReversedZ)
-                {
-                    zParams.x = -1.0f + (far / near);
-                    zParams.y = 1.0f;
-                    zParams.z = zParams.x / far;
-                    zParams.w = 1.0f / far;
-                }
-                else
-                {
-                    zParams.x = 1.0f - (far / near);
-                    zParams.y = far / near;
-                    zParams.z = zParams.x / far;
-                    zParams.w = zParams.y / far;
-                }
-                
-                _linearDepthMaterial.SetVector("_CustomZBufferParams", zParams);
-                Graphics.Blit(_dummyDepthRt, _rt, _linearDepthMaterial);
-            }
-#endif
-
-            Ros2UnitySensors.Utils.RosTimeHelper.UpdateStamp(_latestHeader);
+        public override bool Capture()
+        {
+            if (_isReading || _depth == null || !_depth.IsSupported) return false;
+            SimClock.Stamp(_captureStamp);
+            RenderCamera();
             _isReading = true;
-
-            UnityEngine.Rendering.AsyncGPUReadback.Request(_rt, 0, GetReadbackFormat(), _readbackDelegate);
+            AsyncGPUReadback.Request(_depth.Target, 0, TextureFormat.RFloat, _readbackDelegate);
+            return true;
         }
 
-        protected override void ProcessAndPublishData(NativeArray<byte> rawData, HeaderMsg header)
+        protected override unsafe void ProcessAndPublishData(NativeArray<byte> frame, TimeMsg stamp)
         {
-            // Publish the raw image.
-            if (_publishRawImage)
+            int w = _resolution.x, h = _resolution.y, n = w * h;
+            if (frame.Length < n * 4) return;
+            var metres = frame.Reinterpret<float>(1);
+
+            if (_encoding == DepthEncoding.Float32Metres)
             {
-                var msg = _messagePool.GetOrCreateMessage();
-                if (msg.header == null) msg.header = new HeaderMsg();
-                msg.header.stamp = header.stamp;
-                msg.header.frame_id = header.frame_id;
-                
-                msg.height = (uint)_resolution.y;
-                msg.width = (uint)_resolution.x;
-                msg.encoding = "32FC1";
-                msg.is_bigendian = 0;
-                msg.step = (uint)(_resolution.x * 4); // 4 bytes per float
-
-                if (msg.data == null || msg.data.Length != rawData.Length)
+                if (_rosTopic != null && SensorRuntime.CanPublish)
                 {
-                    msg.data = new byte[rawData.Length];
-                }
-
-                // Flip the rows using Burst.
-                unsafe
-                {
-                    fixed (byte* dstPtr = msg.data)
+                    var msg = _messagePool.GetOrCreateMessage();
+                    SetHeader(ref msg.header, _frameId, stamp);
+                    msg.height = (uint)h; msg.width = (uint)w; msg.encoding = "32FC1"; msg.is_bigendian = 0; msg.step = (uint)(w * 4);
+                    if (msg.data == null || msg.data.Length != n * 4) msg.data = new byte[n * 4];
+                    fixed (byte* dst = msg.data)
                     {
-                        var job = new FlipRowsJob
-                        {
-                            src = rawData,
-                            dstPtr = dstPtr,
-                            rowStride = _resolution.x * 4,
-                            height = _resolution.y
-                        };
-                        job.Schedule(_resolution.y, 16).Complete();
+                        new DepthToFloatImageJob { srcMetres = metres, dst = (float*)dst, width = w, height = h, minZ = _minRange, maxZ = _maxRange }
+                            .Schedule(n, 256).Complete();
                     }
+                    Publish(msg);
                 }
-                
-                _rosTopic.Publish(msg);
             }
-
-            // Publish the compressed image.
-            if (_publishCompressed)
+            else
             {
-                var compMsg = _compressedPool.GetOrCreateMessage();
-                if (compMsg.header == null) compMsg.header = new HeaderMsg();
-                compMsg.header.stamp = header.stamp;
-                compMsg.header.frame_id = header.frame_id;
-                compMsg.format = "16UC1; png";
-
-                NativeArray<ushort> depth16 = new NativeArray<ushort>(_resolution.x * _resolution.y, Allocator.TempJob);
-
-                var convertJob = new FloatToUShortJob
+                if (_rosTopic != null && SensorRuntime.CanPublish)
                 {
-                    srcDepthMeters = rawData.Reinterpret<float>(1),
-                    dstDepthMillimeters = depth16
-                };
-                convertJob.Schedule(depth16.Length, 64).Complete();
-
-                NativeArray<byte> pngBytes = ImageConversion.EncodeNativeArrayToPNG(
-                    depth16.Reinterpret<byte>(2), 
-                    UnityEngine.Experimental.Rendering.GraphicsFormat.R16_UNorm, 
-                    (uint)_resolution.x, 
-                    (uint)_resolution.y
-                );
-
-                depth16.Dispose();
-
-                if (compMsg.data == null || compMsg.data.Length != pngBytes.Length)
-                {
-                    compMsg.data = new byte[pngBytes.Length];
+                    var msg = _messagePool.GetOrCreateMessage();
+                    SetHeader(ref msg.header, _frameId, stamp);
+                    DepthImageUtil.EnsureBuffer(ref _scratch, n);
+                    DepthImageUtil.FillDepth16(msg, metres, _scratch, w, h, NoNoise(w, h));
+                    Publish(msg);
                 }
-                pngBytes.CopyTo(compMsg.data);
-                pngBytes.Dispose();
-
-                _compressedTopic.Publish(compMsg);
             }
 
-            // Publish CameraInfo.
-            var infoMsg = _cameraInfoPool.GetOrCreateMessage();
-            if (infoMsg.header == null) infoMsg.header = new HeaderMsg();
-            infoMsg.header.stamp = header.stamp;
-            infoMsg.header.frame_id = header.frame_id;
-            infoMsg.height = (uint)_resolution.y;
-            infoMsg.width = (uint)_resolution.x;
-            infoMsg.distortion_model = "plumb_bob";
+            if (_compressedTopic != null && SensorRuntime.CanPublish)
+            {
+                if (!_mm.IsCreated || _mm.Length != n) { if (_mm.IsCreated) _mm.Dispose(); _mm = new NativeArray<ushort>(n, Allocator.Persistent); }
+                DepthImageUtil.EnsureBuffer(ref _scratch, n);
+                var job = NoNoise(w, h);
+                job.srcMetres = metres; job.outMetres = _scratch; job.millimetresBottomUp = true;
+                job.outMillimetres = (ushort*)Unity.Collections.LowLevel.Unsafe.NativeArrayUnsafeUtility.GetUnsafePtr(_mm);
+                job.Schedule(n, 256).Complete();
+                var png = ImageConversion.EncodeNativeArrayToPNG(_mm, GraphicsFormat.R16_UNorm, (uint)w, (uint)h);
+                try
+                {
+                    var c = _compressedPool.GetOrCreateMessage();
+                    SetHeader(ref c.header, _frameId, stamp);
+                    c.format = "16UC1; png";
+                    if (c.data == null || c.data.Length < png.Length) c.data = new byte[png.Length + png.Length / 2];
+                    NativeArray<byte>.Copy(png, 0, c.data, 0, png.Length);
+                    c.dataLength = png.Length;
+                    TryPublish(_compressedTopic, _compressedPool, c);
+                }
+                finally { png.Dispose(); }
+            }
 
-            infoMsg.d = _cachedD;
-            infoMsg.k = _cachedK;
-            infoMsg.p = _cachedP;
-            infoMsg.r = _cachedR;
-
-            _cameraInfoTopic.Publish(infoMsg);
+            _info.Publish(Intrinsics, _frameId, stamp);
         }
 
-        protected override void OnSensorDestroy()
+        private StereoDepthNoiseJob NoNoise(int w, int h) => new StereoDepthNoiseJob
         {
-            base.OnSensorDestroy();
-            if (_dummyDepthRt != null)
-            {
-                RenderTexture.ReleaseTemporary(_dummyDepthRt);
-                _dummyDepthRt = null;
-            }
-            
-#if USING_HDRP
-            if (_hdrpPassVolume != null && _hdrpDepthPass != null)
-            {
-                _hdrpPassVolume.customPasses.Remove(_hdrpDepthPass);
-            }
-#endif
-        }
+            width = w, height = h, enableNoise = false, minZ = _minRange, maxZ = _maxRange
+        };
     }
 }

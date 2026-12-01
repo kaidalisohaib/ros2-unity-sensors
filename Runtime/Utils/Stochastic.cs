@@ -1,76 +1,64 @@
 using UnityEngine;
+using Ros2UnitySensors.Core;
+using Ros2UnitySensors.Numerics;
 
 namespace Ros2UnitySensors.Utils
 {
     /// <summary>
-    /// Generate random numbers for the sensor noise simulation.
+    /// Unity-facing noise helpers. Sensors should use their own seeded stream (Rng in
+    /// Ros2SensorBase); the parameterless methods use <see cref="SensorRandom.Shared"/>.
     /// </summary>
     public static class Stochastic
     {
-        /// <summary>
-        /// Generate a standard normal distribution number.
-        /// Use the Box-Muller transform to calculate the value.
-        /// </summary>
-        public static float GenerateGaussian()
+        public static float GenerateGaussian() => (float)SensorRandom.Shared.Gaussian();
+
+        public static Vector3 GenerateWhiteNoiseVector(float stdDev) => SensorRandom.Shared.GaussianVector3(stdDev);
+
+        public static Vector3 GaussianVector3(this SensorRng rng, float stdDev)
         {
-            float u1 = 1.0f - Random.value;
-            float u2 = Random.value;
-            return Mathf.Sqrt(-2.0f * Mathf.Log(u1)) * Mathf.Sin(2.0f * Mathf.PI * u2);
+            if (stdDev == 0f) return Vector3.zero;
+            return new Vector3((float)rng.Gaussian(stdDev), (float)rng.Gaussian(stdDev), (float)rng.Gaussian(stdDev));
         }
 
-        /// <summary>
-        /// Generate a Vector3 with independent Gaussian noise components.
-        /// </summary>
-        public static Vector3 GenerateWhiteNoiseVector(float stdDev)
-        {
-            return new Vector3(
-                GenerateGaussian() * stdDev,
-                GenerateGaussian() * stdDev,
-                GenerateGaussian() * stdDev
-            );
-        }
+        public static float GaussianF(this SensorRng rng, float stdDev) => (float)rng.Gaussian(stdDev);
     }
 
     /// <summary>
-    /// Model a First-Order Gauss-Markov process.
-    /// Simulate the sensor bias instability. The drift reverts toward zero.
+    /// Three independent first-order Gauss-Markov processes (exact discretisation).
+    /// Kept for the DVL and other legacy sensors; new code uses Numerics.GaussMarkov.
     /// </summary>
     public class GaussMarkovVector
     {
-        private float _coeffA; // Define the decay coefficient.
-        private float _coeffB; // Define the driving noise scale.
-        
-        public Vector3 CurrentBias { get; private set; }
+        private GaussMarkov _x, _y, _z;
+        private float _tau, _sigma, _dt;
+
+        public Vector3 CurrentBias => new Vector3((float)_x.Value, (float)_y.Value, (float)_z.Value);
 
         public GaussMarkovVector(float correlationTime, float biasSigma, float dt)
         {
             RecalculateConstants(correlationTime, biasSigma, dt);
-            CurrentBias = Vector3.zero;
         }
 
         public void RecalculateConstants(float correlationTime, float biasSigma, float dt)
         {
-            float beta = 1f / Mathf.Max(correlationTime, 0.001f);
-            _coeffA = Mathf.Exp(-beta * dt);
-            _coeffB = biasSigma * Mathf.Sqrt(1f - Mathf.Exp(-2f * beta * dt));
+            _tau = Mathf.Max(correlationTime, 0.001f);
+            _sigma = biasSigma;
+            _dt = dt;
         }
 
-        public Vector3 Step()
+        public Vector3 Step(SensorRng rng)
         {
-            Vector3 noise = Stochastic.GenerateWhiteNoiseVector(1.0f);
-            
-            CurrentBias = new Vector3(
-                (CurrentBias.x * _coeffA) + (noise.x * _coeffB),
-                (CurrentBias.y * _coeffA) + (noise.y * _coeffB),
-                (CurrentBias.z * _coeffA) + (noise.z * _coeffB)
-            );
-
+            _x.Step(rng, _sigma, _tau, _dt);
+            _y.Step(rng, _sigma, _tau, _dt);
+            _z.Step(rng, _sigma, _tau, _dt);
             return CurrentBias;
         }
 
+        public Vector3 Step() => Step(SensorRandom.Shared);
+
         public void Reset()
         {
-            CurrentBias = Vector3.zero;
+            _x = default; _y = default; _z = default;
         }
     }
 }

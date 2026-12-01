@@ -96,7 +96,7 @@ namespace Ros2UnitySensors.Sensors.Physics
             if (msg.twist.twist.angular == null) msg.twist.twist.angular = new Vector3Msg();
             localAngularVel.ToFluAngularVelocity(msg.twist.twist.angular);
 
-            _rosTopic.Publish(msg);
+            Publish(msg);
         }
     }
 }

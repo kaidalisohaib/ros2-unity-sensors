@@ -1,286 +1,137 @@
 using UnityEngine;
-using RosMessageTypes.Sensor;
-using RosMessageTypes.Std;
-using Ros2UnitySensors.Utils;
+using UnityEngine.Rendering;
 using Unity.Collections;
 using Unity.Jobs;
+using RosMessageTypes.Sensor;
+using RosMessageTypes.BuiltinInterfaces;
+using Ros2UnitySensors.Core;
+using Ros2UnitySensors.Utils;
+using Ros2UnitySensors.Sensors.Vision.Jobs;
 
 namespace Ros2UnitySensors.Sensors.Vision
 {
     /// <summary>
-    /// Simulate an RGB-D camera sensor.
-    /// Combine the depth and RGB textures. Publish sensor_msgs/PointCloud2.
-    /// Use a Burst job to unproject pixels into 3D space.
+    /// RGB-D camera publishing an organised XYZRGB sensor_msgs/PointCloud2 in the optical frame
+    /// (NaN for no return). One render gives colour and linear depth; both readbacks are copied
+    /// into persistent buffers inside their callbacks (the readback arrays are only valid there),
+    /// and the cloud is built once both arrived for the same capture.
     /// </summary>
     public class RgbdCameraSensor : VisionSensorBase<PointCloud2Msg>
     {
-        [Header("RGB-D Configuration")]
-        [SerializeField, Tooltip("Material using Sensor/URPLinearDepthBlit or HDRPLinearDepthBlit")]
-        private Material _linearDepthMaterial;
+        [Header("RGB-D")]
+        [SerializeField] private float _minRange = 0.1f;
+        [SerializeField] private float _maxRange = 20f;
 
-        private RenderTexture _dummyDepthRt;
-        private RenderTexture _depthRt;
+        private LinearDepthCapture _depth;
+        private NativeArray<byte> _rgb;
+        private NativeArray<float> _depthM;
+        private NativeArray<PointXYZRGB_Raw> _points;
+        private PointFieldMsg[] _fields;
+        private int _serial, _rgbSerial = -1, _depthSerial = -1;
+        private System.Action<AsyncGPUReadbackRequest> _rgbCb, _depthCb;
 
-#if USING_HDRP
-        private UnityEngine.Rendering.HighDefinition.CustomPassVolume _hdrpPassVolume;
-        private HDRPDepthCapturePass _hdrpDepthPass;
-#endif
+        public float MinRange { get => _minRange; set => _minRange = Mathf.Max(0, value); }
+        public float MaxRange { get => _maxRange; set => _maxRange = Mathf.Max(_minRange, value); }
 
-        private bool _rgbReady = false;
-        private bool _depthReady = false;
-        
-        private NativeArray<byte> _rgbData;
-        private NativeArray<float> _depthData;
+        protected override TextureFormat GetReadbackFormat() => TextureFormat.RGB24;
 
-        private float _fx;
-        private float _fy;
-        private float _cx;
-        private float _cy;
-        private bool _isReversedZ;
-
-        protected override void CreateRenderTexture()
+        protected override void PreInitialize()
         {
-            _rt = new RenderTexture(_resolution.x, _resolution.y, 24, RenderTextureFormat.ARGB32)
-            {
-                name = "RgbdCamera_RgbRT",
-                antiAliasing = 1,
-                filterMode = FilterMode.Bilinear
-            };
-            _rt.Create();
-
-            _depthRt = new RenderTexture(_resolution.x, _resolution.y, 0, RenderTextureFormat.RFloat)
-            {
-                name = "RgbdCamera_LinearDepthRT",
-                filterMode = FilterMode.Point
-            };
-            _depthRt.Create();
-
-            if (_linearDepthMaterial == null)
-            {
-#if USING_HDRP
-                Shader shader = Shader.Find("Sensor/HDRPLinearDepthBlit");
-#else
-                Shader shader = Shader.Find("Sensor/URPLinearDepthBlit");
-#endif
-                if (shader != null) _linearDepthMaterial = new Material(shader);
-            }
+            _rgbCb = OnRgb;
+            _depthCb = OnDepth;
+            _fields = PointCloud2Builder.CreateXYZRGBFields();
+            base.PreInitialize();
         }
 
-        protected override TextureFormat GetReadbackFormat()
+        protected override void CreateTargets()
         {
-            return TextureFormat.RGB24;
+            base.CreateTargets();
+            _depth = new LinearDepthCapture(_camera, _resolution.x, _resolution.y, "Rgbd_Linear");
         }
 
-        protected override void InitSensor()
+        protected override void ReleaseTargets()
         {
-            _isReversedZ = SystemInfo.usesReversedZBuffer;
-
-            // Cache intrinsic matrices.
-            _fx = (float)((_resolution.y / 2.0) / Mathf.Tan(_fov * 0.5f * Mathf.Deg2Rad));
-            _fy = _fx;
-            _cx = _resolution.x / 2.0f;
-            _cy = _resolution.y / 2.0f;
-
-#if USING_HDRP
-            _hdrpPassVolume = _camera.gameObject.GetComponent<UnityEngine.Rendering.HighDefinition.CustomPassVolume>();
-            if (_hdrpPassVolume == null)
-                _hdrpPassVolume = _camera.gameObject.AddComponent<UnityEngine.Rendering.HighDefinition.CustomPassVolume>();
-
-            _hdrpPassVolume.isGlobal = false;
-            _hdrpPassVolume.targetCamera = _camera;
-            _hdrpPassVolume.injectionPoint = UnityEngine.Rendering.HighDefinition.CustomPassInjectionPoint.AfterPostProcess;
-
-            _hdrpDepthPass = _hdrpPassVolume.AddPassOfType<HDRPDepthCapturePass>() as HDRPDepthCapturePass;
-            if (_hdrpDepthPass != null)
-            {
-                _hdrpDepthPass.name = "DepthCapture_Linear";
-                _hdrpDepthPass.linearDepthMaterial = _linearDepthMaterial;
-                _hdrpDepthPass.outputRenderTexture = _depthRt;
-            }
-#endif
+            _depth?.Dispose();
+            _depth = null;
+            if (_rgb.IsCreated) _rgb.Dispose();
+            if (_depthM.IsCreated) _depthM.Dispose();
+            if (_points.IsCreated) _points.Dispose();
+            base.ReleaseTargets();
         }
 
-        protected override void SampleAndPublish()
+        public override bool Capture()
         {
-            if (_rt == null || _camera == null || _isReading) return;
-
-#if USING_HDRP
-            // Render Color and Depth.
-            var oldTarget = _camera.targetTexture;
-            _camera.targetTexture = _rt;
-            _camera.Render();
-            _camera.targetTexture = oldTarget;
-            // The HDRPDepthCapturePass writes the depth buffer.
-#else
-            if (_dummyDepthRt == null || _dummyDepthRt.width != _resolution.x || _dummyDepthRt.height != _resolution.y)
-            {
-                if (_dummyDepthRt != null) RenderTexture.ReleaseTemporary(_dummyDepthRt);
-                _dummyDepthRt = RenderTexture.GetTemporary(_resolution.x, _resolution.y, 32, RenderTextureFormat.Depth);
-            }
-
-            var oldTarget = _camera.targetTexture;
-
-            // Render Color.
-            _camera.targetTexture = _rt;
-            _camera.Render();
-
-            // Render Depth.
-            bool oldAllowHDR = _camera.allowHDR;
-            bool oldAllowMSAA = _camera.allowMSAA;
-            _camera.allowHDR = false;
-            _camera.allowMSAA = false;
-            
-            _camera.targetTexture = _dummyDepthRt;
-            _camera.Render();
-
-            // Restore settings.
-            _camera.allowHDR = oldAllowHDR;
-            _camera.allowMSAA = oldAllowMSAA;
-            _camera.targetTexture = oldTarget;
-
-            // Linearize Depth.
-            if (_linearDepthMaterial != null)
-            {
-                float near = _camera.nearClipPlane;
-                float far = _camera.farClipPlane;
-                
-                Vector4 zParams = new Vector4();
-                if (_isReversedZ)
-                {
-                    zParams.x = -1.0f + (far / near);
-                    zParams.y = 1.0f;
-                    zParams.z = zParams.x / far;
-                    zParams.w = 1.0f / far;
-                }
-                else
-                {
-                    zParams.x = 1.0f - (far / near);
-                    zParams.y = far / near;
-                    zParams.z = zParams.x / far;
-                    zParams.w = zParams.y / far;
-                }
-                _linearDepthMaterial.SetVector("_CustomZBufferParams", zParams);
-                Graphics.Blit(_dummyDepthRt, _depthRt, _linearDepthMaterial);
-            }
-#endif
-
-            RosTimeHelper.UpdateStamp(_latestHeader);
-
-            // Start the AsyncGPUReadback requests.
+            if (_isReading || _depth == null || !_depth.IsSupported) return false;
+            SimClock.Stamp(_captureStamp);
+            RenderCamera();
             _isReading = true;
-            _rgbReady = false;
-            _depthReady = false;
-
-            UnityEngine.Rendering.AsyncGPUReadback.Request(_rt, 0, TextureFormat.RGB24, OnRgbReadbackComplete);
-            UnityEngine.Rendering.AsyncGPUReadback.Request(_depthRt, 0, TextureFormat.RFloat, OnDepthReadbackComplete);
+            _serial++;
+            AsyncGPUReadback.Request(_rt, 0, TextureFormat.RGB24, _rgbCb);
+            AsyncGPUReadback.Request(_depth.Target, 0, TextureFormat.RFloat, _depthCb);
+            return true;
         }
 
-        private void OnRgbReadbackComplete(UnityEngine.Rendering.AsyncGPUReadbackRequest request)
+        private void OnRgb(AsyncGPUReadbackRequest r)
         {
-            if (request.hasError || _rosTopic == null)
-            {
-                _isReading = false;
-                return;
-            }
-
-            _rgbData = request.GetData<byte>();
-            _rgbReady = true;
-            TryProcessCombined();
+            if (_destroying || this == null) return;
+            if (r.hasError) { _isReading = false; return; }
+            var d = r.GetData<byte>();
+            DepthImageUtil.EnsureBuffer(ref _rgb, d.Length);
+            _rgb.CopyFrom(d);
+            _rgbSerial = _serial;
+            TryProcess();
         }
 
-        private void OnDepthReadbackComplete(UnityEngine.Rendering.AsyncGPUReadbackRequest request)
+        private void OnDepth(AsyncGPUReadbackRequest r)
         {
-            if (request.hasError || _rosTopic == null)
-            {
-                _isReading = false;
-                return;
-            }
-
-            _depthData = request.GetData<float>();
-            _depthReady = true;
-            TryProcessCombined();
+            if (_destroying || this == null) return;
+            if (r.hasError) { _isReading = false; return; }
+            var d = r.GetData<float>();
+            DepthImageUtil.EnsureBuffer(ref _depthM, d.Length);
+            _depthM.CopyFrom(d);
+            _depthSerial = _serial;
+            TryProcess();
         }
 
-        private void TryProcessCombined()
+        private void TryProcess()
         {
-            if (!_rgbReady || !_depthReady) return;
-
-            ProcessAndPublishData(_rgbData, _latestHeader);
-            
+            if (_rgbSerial != _serial || _depthSerial != _serial) return;
             _isReading = false;
-            _rgbReady = false;
-            _depthReady = false;
-        }
+            if (!SensorRuntime.CanPublish) return;
 
-        protected override void ProcessAndPublishData(NativeArray<byte> dummyData, HeaderMsg header)
-        {
+            int w = _resolution.x, h = _resolution.y, n = w * h;
+            if (_rgb.Length < n * 3 || _depthM.Length < n) return;
+            DepthImageUtil.EnsureBuffer(ref _points, n);
+            var intr = Intrinsics;
+
+            // Range gate: anything outside [min, max] becomes no-return.
+            for (int i = 0; i < n; i++)
+            {
+                float z = _depthM[i];
+                if (z < _minRange || z > _maxRange) _depthM[i] = 0f;
+            }
+
+            new RgbdToPointCloud2Job
+            {
+                srcRgb = _rgb, srcDepth = _depthM,
+                fx = (float)intr.fx, fy = (float)intr.fy, cx = (float)intr.cx, cy = (float)intr.cy,
+                width = w, height = h, outputPoints = _points
+            }.Schedule(n, 256).Complete();
+
             var msg = _messagePool.GetOrCreateMessage();
-            if (msg.header == null) msg.header = new HeaderMsg();
-            msg.header.stamp = header.stamp;
-            msg.header.frame_id = header.frame_id;
-            
-            msg.height = (uint)_resolution.y;
-            msg.width = (uint)_resolution.x;
-            msg.fields = PointCloud2Builder.CreateXYZRGBFields();
+            SetHeader(ref msg.header, _frameId, _captureStamp);
+            msg.height = (uint)h;
+            msg.width = (uint)w;
+            msg.fields = _fields;
             msg.is_bigendian = false;
             msg.point_step = 16;
-            msg.row_step = (uint)(_resolution.x * 16);
+            msg.row_step = (uint)(w * 16);
             msg.is_dense = false;
-
-            int totalBytes = _resolution.x * _resolution.y * 16;
-            if (msg.data == null || msg.data.Length != totalBytes)
-            {
-                msg.data = new byte[totalBytes];
-            }
-
-            NativeArray<Ros2UnitySensors.Sensors.Vision.Jobs.PointXYZRGB_Raw> outputPoints = 
-                new NativeArray<Ros2UnitySensors.Sensors.Vision.Jobs.PointXYZRGB_Raw>(_resolution.x * _resolution.y, Allocator.TempJob);
-
-            var job = new Ros2UnitySensors.Sensors.Vision.Jobs.RgbdToPointCloud2Job
-            {
-                srcRgb = _rgbData,
-                srcDepth = _depthData,
-                fx = _fx,
-                fy = _fy,
-                cx = _cx,
-                cy = _cy,
-                width = _resolution.x,
-                height = _resolution.y,
-                outputPoints = outputPoints
-            };
-            
-            job.Schedule(_resolution.x * _resolution.y, 64).Complete();
-
-            // Reinterpret the struct array as bytes. Copy the bytes to the managed ROS array.
-            var byteView = outputPoints.Reinterpret<byte>(16);
-            byteView.CopyTo(msg.data);
-            
-            outputPoints.Dispose();
-
-            _rosTopic.Publish(msg);
+            if (msg.data == null || msg.data.Length != n * 16) msg.data = new byte[n * 16];
+            _points.Reinterpret<byte>(16).CopyTo(msg.data);
+            Publish(msg);
         }
 
-        protected override void OnSensorDestroy()
-        {
-            base.OnSensorDestroy();
-            if (_dummyDepthRt != null)
-            {
-                RenderTexture.ReleaseTemporary(_dummyDepthRt);
-                _dummyDepthRt = null;
-            }
-            if (_depthRt != null)
-            {
-                _depthRt.Release();
-                Destroy(_depthRt);
-                _depthRt = null;
-            }
-
-#if USING_HDRP
-            if (_hdrpPassVolume != null && _hdrpDepthPass != null)
-            {
-                _hdrpPassVolume.customPasses.Remove(_hdrpDepthPass);
-            }
-#endif
-        }
+        protected override void ProcessAndPublishData(NativeArray<byte> frame, TimeMsg stamp) { }
     }
 }
